@@ -419,7 +419,7 @@ impl SentinelApp {
             UiCommand::CheckUpdates => {
                 let ver = core.state()["version"]
                     .as_str()
-                    .unwrap_or("1.11.0")
+                    .unwrap_or(env!("CARGO_PKG_VERSION"))
                     .to_owned();
                 std::thread::spawn(move || {
                     match linux_desktop::check_github_updates(&ver, en) {
@@ -687,7 +687,12 @@ impl eframe::App for SentinelApp {
                 );
                 theme::badge(
                     ui,
-                    &format!("v{}", state["version"].as_str().unwrap_or("1.11.0")),
+                    &format!(
+                        "v{}",
+                        state["version"]
+                            .as_str()
+                            .unwrap_or(env!("CARGO_PKG_VERSION"))
+                    ),
                     palette.muted,
                 );
                 for tab in [

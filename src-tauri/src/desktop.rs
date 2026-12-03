@@ -19,6 +19,128 @@ use tauri::{
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 
+#[cfg(windows)]
+mod app_cache;
+#[cfg(windows)]
+mod quick_open;
+#[cfg(windows)]
+pub use quick_open::show_folder;
+#[tauri::command]
+async fn app_cache_config(
+    app: tauri::AppHandle,
+    core: State<'_, Arc<Core>>,
+    enabled: Option<bool>,
+    add: bool,
+    auto_select: Option<bool>,
+) -> Result<Value, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, core, enabled, add, auto_select);
+        Err("Windows only".into())
+    }
+    #[cfg(windows)]
+    {
+        if core.config.snapshot_dir.is_some() {
+            return Err(core
+                .t("Kayıt modunda kullanılamaz.", "Unavailable in replay.")
+                .into());
+        }
+        let cache = app.state::<Arc<app_cache::Cache>>().inner().clone();
+        let en = core.is_en();
+        tauri::async_runtime::spawn_blocking(move||{
+            if add {
+                if let Some(selected)=app.dialog().file().add_filter("Application", &["exe"]).blocking_pick_file(){
+                    cache.update(None,Some(selected.into_path().map_err(|e|e.to_string())?),None)?;
+                }
+            } else if let Some(value)=enabled{
+                let previous=cache.enabled();
+                cache.update(Some(value),None,None)?;
+                if let Err(e)=crate::optimize::user_start_entry(value,en,"SSDSentinelAppCache","--app-cache-minimized"){
+                    cache.update(Some(previous),None,None)?;return Err(e);
+                }
+            } else if let Some(v)=auto_select {
+                cache.update(None,None,Some(v))?;
+            }
+            Ok(json!({"enabled":cache.enabled(),"autoSelect":cache.auto_select(),"status":crate::core::lock(&cache.status).clone()}))
+        }).await.map_err(|e|e.to_string())?
+    }
+}
+#[tauri::command]
+async fn hdd_quick_open(
+    app: tauri::AppHandle,
+    core: State<'_, Arc<Core>>,
+    folder: bool,
+) -> Result<Value, String> {
+    if core.config.snapshot_dir.is_some() {
+        return Err(core
+            .t("Kayıt modunda kullanılamaz.", "Unavailable in replay.")
+            .into());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, folder);
+        Err(core.t("Windows gereklidir.", "Windows is required.").into())
+    }
+    #[cfg(windows)]
+    {
+        let core = core.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if folder {
+                if crate::platform::is_admin() {
+                    return Err(core
+                        .t(
+                            "Klasör penceresi için Sentinel’i standart kullanıcı olarak aç.",
+                            "Run Sentinel as a standard user to open a folder.",
+                        )
+                        .into());
+                }
+                let Some(selected) = app.dialog().file().blocking_pick_folder() else {
+                    return Ok(Value::Null);
+                };
+                let path = selected.into_path().map_err(|e| e.to_string())?;
+                if !quick_open::local_folder(&path) {
+                    return Err(core
+                        .t(
+                            "Sabit yerel diskte bir klasör seç.",
+                            "Select a folder on a fixed local drive.",
+                        )
+                        .into());
+                }
+                let mut child =
+                    std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+                        .arg("--hdd-folder")
+                        .arg(path)
+                        .spawn()
+                        .map_err(|e| e.to_string())?;
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                Ok(json!(true))
+            } else {
+                let Some(selected) = app.dialog().file().blocking_pick_files() else {
+                    return Ok(Value::Null);
+                };
+                if selected.len() > 256 {
+                    return Err(core
+                        .t(
+                            "Bir seferde en fazla 256 dosya seç.",
+                            "Select up to 256 files at a time.",
+                        )
+                        .into());
+                }
+                let paths = selected
+                    .into_iter()
+                    .map(|f| f.into_path())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                let _permit = core.reserve()?;
+                Ok(json!(quick_open::prepare(paths)))
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+}
 #[tauri::command]
 fn get_state(core: State<'_, Arc<Core>>) -> Value {
     core.state()
@@ -1532,7 +1654,8 @@ pub fn run() {
         }
     }
     let elevated_relaunch = std::env::args().any(|a| a == "--elevated-relaunch");
-    let start_minimized = std::env::args().any(|a| a == "--minimized");
+    let start_minimized =
+        std::env::args().any(|a| a == "--minimized" || a == "--app-cache-minimized");
     let is_replay_cli = std::env::args().any(|a| a == "--snapshot-dir");
     if elevated_relaunch {
         std::thread::sleep(Duration::from_millis(450));
@@ -1545,7 +1668,7 @@ pub fn run() {
                     core.shutdown();
                 }
                 app.exit(0);
-            } else {
+            } else if !argv.iter().any(|a| a == "--app-cache-minimized") {
                 show(app);
             }
         }));
@@ -1554,6 +1677,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
+            app_cache_config,
+            hdd_quick_open,
             get_state,
             refresh,
             get_history,
@@ -1624,7 +1749,7 @@ pub fn run() {
                     "--smartctl" => {
                         smartctl = PathBuf::from(args.next().ok_or("--smartctl requires a path")?)
                     }
-                    "--minimized" | "--elevated-relaunch" => {}
+                    "--app-cache-minimized" | "--minimized" | "--elevated-relaunch" => {}
                     _ => return Err(format!("Bilinmeyen seçenek / Unknown option: {arg}").into()),
                 }
             }
@@ -1673,6 +1798,13 @@ pub fn run() {
             })?;
             core.set_portable(paths.portable);
             app.manage(core.clone());
+            #[cfg(windows)]
+            if core.config.snapshot_dir.is_none() {
+                let cache=app_cache::Cache::new(&core);
+                app.manage(cache.clone());
+                cache.start(core.clone());
+            }
+
             let show_item = MenuItem::with_id(app, "show", "Pencereyi göster", true, None::<&str>)?;
             let refresh_item =
                 MenuItem::with_id(app, "refresh", "Şimdi yenile", true, None::<&str>)?;
@@ -1770,7 +1902,11 @@ pub fn run() {
                 let tray_supported = true;
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        if tray_supported && core.minimise_to_tray.load(Ordering::SeqCst) {
+                        #[cfg(windows)]
+                        let keep_cache=w.try_state::<Arc<app_cache::Cache>>().is_some_and(|s|s.enabled());
+                        #[cfg(not(windows))]
+                        let keep_cache=false;
+                        if tray_supported && (keep_cache || core.minimise_to_tray.load(Ordering::SeqCst)) {
                             api.prevent_close();
                             let _ = w.hide();
                         }

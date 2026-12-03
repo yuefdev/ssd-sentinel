@@ -1,6 +1,6 @@
 [package]
 name = "ssd-sentinel"
-version = "1.11.0"
+version = "1.12.0"
 edition = "2021"
 description = "Cross-platform SSD/HDD health, diagnostics, benchmark, surface repair and recovery suite"
 license = "MIT"
@@ -15,10 +15,11 @@ path = "src/main.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-notification", "dep:tauri-plugin-single-instance"]
+desktop = ["dep:cc", "dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-notification", "dep:tauri-plugin-single-instance"]
 native-gui = ["dep:eframe", "dep:egui", "dep:egui_plot", "dep:rfd", "dep:image"]
 
 [build-dependencies]
+cc = { version = "1", optional = true }
 tauri-build = { version = "2", optional = true, features = [] }
 
 [dependencies]

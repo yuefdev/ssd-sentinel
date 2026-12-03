@@ -29,6 +29,12 @@ Built from scratch in **Rust & Tauri 2** as a transparent, ad-free, offline-firs
 
 ---
 
+## Give your old HDD PC a head start
+
+If you still open VS Code from a mechanical drive, keep the shortcut you already use. **HDD Quick Open** learns which supported app you return to most. When you switch away and the drive is quiet, Sentinel reads up to 16 MiB of its installation files so Windows can reuse them on a later launch. It skips the read if memory is low or it cannot confirm a spinning disk.
+
+Turn on **Tools & Settings → HDD Quick Open → Automatic app preparation** and leave **Automatically select my most-used app** on. Sentinel starts in the tray at sign-in. App counts stay on your PC; turn off automatic selection to erase them. The benefit depends on what is still in memory when you next open the app.
+
 ## Engineering Transparency & Clean-Room Architecture
 
 Disk utilities carry real data-loss risk. **SSD Sentinel** is built from scratch in Rust and TypeScript against documented Windows Win32/NTFS kernel interfaces (`CreateFileW`, `FSCTL_MOVE_FILE`, `FSCTL_SET_REPARSE_POINT`, `IOCTL_DISK_*_CACHE_INFORMATION`, Win32 IOCP) and upstream `smartmontools` (`smartctl.exe`, GNU GPLv2+)—with **zero hidden telemetry**, **zero AI/ML models**, and full safety specifications open for review:
@@ -164,7 +170,7 @@ npm run tauri -- build --bundles nsis
 
 Looking for a **free, open-source alternative to CrystalDiskInfo or Hard Disk Sentinel** on Windows 10/11? **SSD Sentinel** unifies live SMART monitoring, endurance forecasting, raw Win32 IOCP benchmarking, LBA surface diagnostics, and read-only NTFS recovery behind a hardware-protective **Default Read-Only Guard**.
 
-| Capability | SSD Sentinel (`v1.11.0`) | CrystalDiskInfo | Hard Disk Sentinel |
+| Capability | SSD Sentinel (`v1.12.0`) | CrystalDiskInfo | Hard Disk Sentinel |
 |---|---|---|---|
 | **License & Cost** | **MIT** (Free & Open Source; `smartctl` GPLv2+) | **MIT** (Freeware / Open Source) | Commercial (Limited Free Trial; Paid Standard/Pro) |
 | **Ads & Hidden Telemetry** | **Zero ads, zero telemetry, offline-first** | Clean open-source (themed editions available) | No telemetry |
@@ -192,11 +198,18 @@ Install SSD Sentinel, leave the **Write Guard** locked for pure read-only inspec
 Yes. Every fresh install boots with `read_only_guard = true` enforced in Rust (`src-tauri/src/core.rs`), blocking benchmarks, repairs, tiering, and system policy writes until you explicitly unlock the guard and approve a structured Dry-Run execution manifest. You can also test the full interface with zero physical disk access using `--snapshot-dir .\src-tauri\tests\fixtures`.
 
 **Why does Windows SmartScreen warn on the installer?**
-Community installers do not currently use a paid commercial Authenticode certificate. Always verify the downloaded `.exe` against `SHA256SUMS.txt` or `gh attestation verify "SSD-Sentinel_1.11.0_x64-setup.exe" --owner yuefdev` before running, or read the full [FAQ](https://yuefdev.github.io/ssd-sentinel/faq/).
+Community installers do not currently use a paid commercial Authenticode certificate. Always verify the downloaded `.exe` against `SHA256SUMS.txt` or `gh attestation verify "SSD-Sentinel_1.12.0_x64-setup.exe" --owner yuefdev` before running, or read the full [FAQ](https://yuefdev.github.io/ssd-sentinel/faq/).
 
 ---
 
 ## Türkçe Özet
+
+### Eski HDD’li bilgisayarına yeni bir şans ver
+
+VS Code’u açmak için her zamanki simgesine tıkla. **HDD’de Hızlı Aç**, desteklenen uygulamalardan en sık hangisine döndüğünü öğrenir. Başka pencereye geçtiğinde ve disk boşken o uygulamanın kurulum dosyalarından en fazla 16 MiB okur. Böylece bir sonraki açılışta Windows bu dosyaları bellekte bulabilir. Disk meşgulse veya boş RAM azsa hazırlığı atlar.
+
+**Bakım ve Ayarlar → HDD’de Hızlı Aç → Otomatik uygulama hazırlığı** seçeneğini aç. **En sık kullandığım uygulamayı otomatik seç** açık kalsın. Kısayolların değişmez; sayaçlar bilgisayarında kalır. Otomatik seçimi kapatınca sayaçlar silinir.
+
 
 **SSD Sentinel**, Windows sistemler için **Rust + Tauri 2** ile sıfırdan (clean-room mühendislik ve belgelenmiş Win32/NTFS arayüzleriyle) geliştirilmiş; tamamen yerel çalışan, reklamsız, telemetrisiz ve anlık **TR / EN** dil destekli açık kaynak disk sağlığı ve bakım paketidir.
 

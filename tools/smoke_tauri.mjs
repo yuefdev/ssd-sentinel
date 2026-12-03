@@ -181,10 +181,10 @@ try {
           return structuredClone(
             window.__fixture.mockUpdate || {
               repo: "yuefdev/ssd-sentinel",
-              current: "1.11.0",
+              current: "1.12.0",
               status: "up_to_date",
-              latest: "v1.11.0",
-              url: "https://github.com/yuefdev/ssd-sentinel/releases/tag/v1.11.0",
+              latest: "v1.12.0",
+              url: "https://github.com/yuefdev/ssd-sentinel/releases/tag/v1.12.0",
               download_url: null,
               asset_name: null,
               asset_size: null,
@@ -2050,7 +2050,7 @@ try {
   await page.evaluate(() => {
     window.__fixture.mockUpdate = {
       repo: "yuefdev/ssd-sentinel",
-      current: "1.11.0",
+      current: "1.12.0",
       status: "update_available",
       latest: "v2.0.0",
       url: "https://github.com/yuefdev/ssd-sentinel/releases/tag/v2.0.0",
@@ -2592,7 +2592,7 @@ try {
               case "check_updates":
                 return {
                   repo: "yuefdev/ssd-sentinel",
-                  current: "1.11.0",
+                  current: "1.12.0",
                   status: "update_available",
                   portable: true,
                   asset_kind: "portable_zip",

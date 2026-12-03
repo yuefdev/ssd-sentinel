@@ -146,6 +146,16 @@ fn set_write_cache_ioctl(disk_number: u64, enable: bool, en: bool) -> Result<boo
 
 #[cfg(windows)]
 fn set_autostart_registry(enable: bool, en: bool) -> Result<(), String> {
+    user_start_entry(enable, en, "SSDSentinel", "--minimized")
+}
+
+#[cfg(windows)]
+pub(crate) fn user_start_entry(
+    enable: bool,
+    en: bool,
+    name: &str,
+    argument: &str,
+) -> Result<(), String> {
     use windows_sys::Win32::System::Registry::{
         RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
     };
@@ -154,10 +164,10 @@ fn set_autostart_registry(enable: bool, en: bool) -> Result<(), String> {
         .encode_utf16()
         .chain(Some(0))
         .collect();
-    let name_w: Vec<u16> = "SSDSentinel".encode_utf16().chain(Some(0)).collect();
+    let name_w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     if enable {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let val = format!("\"{}\" --minimized", exe.display());
+        let val = format!("\"{}\" {}", exe.display(), argument);
         let val_w: Vec<u16> = val.encode_utf16().chain(Some(0)).collect();
         let rc = unsafe {
             RegSetKeyValueW(
