@@ -2,7 +2,10 @@
 
 All notable changes to **SSD Sentinel** are documented in this file.
 
-## Unreleased
+## [v1.12.0] — 2026-12-03
+
+- **HDD Quick Open (Windows):** opt in to prepare the supported HDD app you switch to most. Your existing shortcut stays the same. Reads are capped at 16 MiB per pass and usage counts stay local.
+- Open a local folder in a lightweight Shell window or choose local files for a one-off, read-only preparation.
 
 - File recovery results are paginated. Search by name, folder, or extension and keep selections across pages.
 - Screenshots and editable project files sort ahead of caches and build output. Both have their own filters.

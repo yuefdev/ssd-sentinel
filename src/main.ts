@@ -2309,6 +2309,55 @@ function historyView(d: Disk): string {
     <article class="card event-card"><div class="section-title"><div><h2>${L("Olay günlüğü", "Event log", lang)}</h2><p>${L("Son 200 olay", "Latest 200 events", lang)} · ${state?.source === "replay" ? L("kayıt kaynağı", "snapshot replay", lang) : L("canlı kaynak", "live telemetry", lang)}</p></div><span class="small-count">${events.length}</span></div>${events.length ? events.map((ev) => `<div class="event-row"><span class="event-icon ${ev.level}">${icon(ev.level === "info" ? "info" : "alert")}</span><div><strong>${e(translateEventMessage(ev, lang))}</strong><small>${e(ev.code)}</small></div><time>${date(ev.time)}</time></div>`).join("") : empty(L("Henüz yeni bir olay yok", "No events recorded yet", lang), L("İlk okuma geçmiş sayacınızı başlangıç kabul eder; eski hatalar yeni olay olarak bildirilmez.", "First scan captures your baseline counters; only new threshold changes appear here.", lang), "history")}</article>`;
 }
 
+let quickOpenPending = false;
+type PrepareResult = { files: number; bytes: number; skipped: number; unavailable: number };
+let lastPrepared: PrepareResult | null = null;
+type AutoPrep = {enabled:boolean; autoSelect:boolean; status:{reason:string; app?:string; bytes?:number}};
+let autoPrep: AutoPrep | null = null;
+let autoPrepPending = false;
+async function autoPrepAction(enabled: boolean | null, add = false, autoSelect: boolean | null = null) {
+  if (autoPrepPending) return;
+  autoPrepPending = true;
+  try {
+    autoPrep = await invoke<AutoPrep>("app_cache_config", {enabled,add,autoSelect});
+  } catch (err) { toast(String(err),true); }
+  finally { autoPrepPending = false; render(); }
+}
+
+function quickOpenCard(): string {
+  if (state?.platform !== "windows" || state.source !== "live") return "";
+  const blocked = quickOpenPending || !!state.busy;
+  const r = lastPrepared;
+  return `<article class="card settings-card" id="hdd-quick-open">
+    <div class="section-title"><h2>${L("HDD’de Hızlı Aç", "HDD Quick Open")}</h2></div>
+    <label class="setting-row"><span>${icon("bolt")}<span><strong>${L("Otomatik uygulama hazırlığı", "Automatic app preparation")}</strong><small>${L("Codex, Claude, Antigravity, VS Code ve Cursor için normal kısayolunu kullan. Açınca Sentinel oturum başında tepsiye gelir; yalnız HDD’deki kurulum dosyalarını boşta önceden okur.", "Keep using your usual Codex, Claude, Antigravity, VS Code or Cursor shortcut. Enabling starts Sentinel in the tray at sign-in and pre-reads installation files on idle HDDs.")}</small></span></span><input type="checkbox" role="switch" id="app-cache-setting" ${autoPrep?.enabled?"checked":""} ${!autoPrep||autoPrepPending?"disabled":""}></label>
+    <label class="setting-row"><span>${icon("bolt")}<span><strong>${L("En sık kullandığım uygulamayı otomatik seç","Automatically select my most-used app")}</strong><small>${L("Hazırlık açıkken Sentinel, HDD’deki desteklenen uygulamalara kaç kez geçtiğini bu bilgisayarda sayar. Otomatik seçimi kapatırsan sayaçlar silinir ve uygulamalar sırayla hazırlanır.","While preparation is on, Sentinel counts how often you switch to supported HDD apps on this PC. Turning automatic selection off clears the counts and prepares apps in turn.")}</small></span></span><input type="checkbox" role="switch" id="app-cache-auto-select" ${autoPrep?.autoSelect?"checked":""} ${!autoPrep||autoPrepPending?"disabled":""}></label>
+    ${autoPrep?.enabled?`<div class="setting-row"><span>${icon("folder")}<span><strong>${L("Diğer uygulamalar","Other applications")}</strong><small>${L("Standart dışı kurulumlar için uygulamayı bir kez seç. Projeler ve sohbetler okunmaz.","Select an application once for non-standard installations. Projects and chats are not read.")}</small></span></span>${button("auto-prep-add",L("Uygulama ekle","Add application"),"folder","compact quiet",autoPrepPending)}</div>
+    <p class="muted" role="status">${e(autoPrep.status.app??"")} ${autoPrep.status.reason==="prepared"?`${L("Okunan","Read")}: ${fmtBytes(autoPrep.status.bytes??0)}`:autoPrep.status.reason==="not_hdd"?L("HDD doğrulanmadı; atlandı.","Not a confirmed HDD; skipped."):autoPrep.status.reason==="busy"?L("Disk veya RAM uygun değil.","Drive or memory unavailable."):autoPrep.status.reason==="none"?L("Desteklenen kurulum bulunamadı.","No supported installation found."):autoPrep.status.reason==="no_hdd_app"?L("HDD’de uygun uygulama bulunamadı.","No eligible app found on an HDD."):autoPrep.status.reason==="learning"?L("Seçim için desteklenen bir uygulamayı kullanman bekleniyor.","Waiting for you to use a supported app."):autoPrep.status.reason==="in_use"?L("Seçildi. Kullandığın sırada hazırlık yapılmaz.","Selected. Preparation waits while you use it."):autoPrep.status.reason==="cooldown"?L("Seçildi. Sonraki hazırlık bekleniyor.","Selected. Waiting for the next preparation."):L("Hazırlık bekleniyor.","Waiting to prepare.")}</p>`:""}
+    <div class="setting-row"><span>${icon("folder")}<span><strong>${L("Hafif klasör penceresi", "Lightweight folder window")}</strong><small>${state.admin ? L("Klasör açmak için Sentinel’i standart kullanıcı olarak başlat.", "Start Sentinel as a standard user to open a folder.") : L("Seçtiğin yerel klasörü ayrı bir pencerede gösterir.", "Browse a local folder in a separate window.")}</small></span></span>${button("quick-folder", L("Klasörü hızlı aç", "Open folder"), "folder", "compact quiet", blocked || state.admin)}</div>
+    <div class="setting-row"><span>${icon("bolt")}<span><strong>${L("Yerel dosyaları hazırla", "Prepare local files")}</strong><small>${L("Disk boşken seçtiğin dosyaları önceden okur. Toplam sınır 16 MiB; kalan sınıra sığmayan dosyalar atlanır.", "Pre-read selected files when the drive is idle. Files that do not fit the remaining 16 MiB budget are skipped.")}</small></span></span>${button("quick-files", L("Dosyaları seç", "Select files"), "folder", "compact quiet", blocked)}</div>
+    <p class="muted" role="status">${quickOpenPending ? L("Seçim bekleniyor veya işleniyor…", "Waiting for selection or processing…") : r ? `${L("Hazırlanan dosya", "Files prepared")}: ${r.files} · ${fmtBytes(r.bytes)} · ${L("Atlanan", "Skipped")}: ${r.skipped}${r.unavailable ? ` · ${L("Disk veya RAM uygun değil", "Drive or memory unavailable")}: ${r.unavailable}` : ""}` : L("Dosyalar değiştirilmez. Arka planda tarama yapılmaz.", "Files are not modified. No background scan runs.")}</p>
+  </article>`;
+}
+
+async function runQuickOpen(folder: boolean) {
+  if (quickOpenPending) return;
+  quickOpenPending = true;
+  render();
+  try {
+    if (folder) await invoke("hdd_quick_open", { folder });
+    else {
+      const result = await invoke<PrepareResult | null>("hdd_quick_open", { folder });
+      if (result) lastPrepared = result;
+    }
+  } catch (error) {
+    toast(String(error), true);
+  } finally {
+    quickOpenPending = false;
+    render();
+  }
+}
+
 function toolsView(d: Disk): string {
   const lang = getLang();
   const live = canMaintain(state, d) && !pending;
@@ -2319,17 +2368,18 @@ function toolsView(d: Disk): string {
     ? translateUpdateMessage(updateStatus, lang)
     : autoUpdateOn
       ? L(
-          `Yüklü sürüm v${state?.version ?? "1.11.0"} · canlı modda açılışta yeni sürümler kontrol edilir.`,
-          `Installed v${state?.version ?? "1.11.0"} · checks for new releases once on launch in live mode.`,
+          `Yüklü sürüm v${state?.version ?? "1.12.0"} · canlı modda açılışta yeni sürümler kontrol edilir.`,
+          `Installed v${state?.version ?? "1.12.0"} · checks for new releases once on launch in live mode.`,
           lang,
         )
       : L(
-          `Yüklü sürüm v${state?.version ?? "1.11.0"} · otomatik denetim kapalı (yalnız elle kontrol).`,
-          `Installed v${state?.version ?? "1.11.0"} · automatic checks off (manual check only).`,
+          `Yüklü sürüm v${state?.version ?? "1.12.0"} · otomatik denetim kapalı (yalnız elle kontrol).`,
+          `Installed v${state?.version ?? "1.12.0"} · automatic checks off (manual check only).`,
           lang,
         );
   return `${heading(d, L("BAKIM & AYARLAR", "TOOLS & SETTINGS", lang), L("Bakım araçları ve uygulama ayarları", "Maintenance tools &amp; preferences", lang), L("Her işlem başlamadan önce onay ister.", "Every write or firmware command prompts for confirmation before running.", lang))}
     <div class="scope-note">${icon("shield")}<div><strong>${L("Yedeğiniz her zaman ilk adım.", "Keep backups first.", lang)}</strong> ${L("SMART testleri ve dosya sistemi kontrolleri fiziksel hasarı iyileştirme garantisi vermez.", "Hardware self-tests and filesystem scans help diagnose drives but cannot fix failing flash or platters.", lang)}</div></div>
+    ${quickOpenCard()}
     <div class="tool-grid">${toolCard("smart", L("SMART günlükleri", "SMART device logs", lang), L("Aygıtın kaydettiği hata ve dahili test sonuçlarını okuyun. Test başlatmaz.", "Inspect hardware error & self-test logs read-only without starting a new test.", lang), "logs", L("Günlükleri oku", "Read logs", lang), pending)}${toolCard("activity", L("Kısa dahili test", "Short self-test", lang), L("Disk firmware’inin desteklediği kısa öz testi başlatır. İlerleme ve sonuç günlükte izlenir.", "Triggers the firmware short self-test (typically 1–2 min). Results appear in logs.", lang), "short_test", L("Kısa testi başlat", "Run short test", lang), !live || !state?.admin || !d.capabilities.self_test)}${toolCard("clock", L("Uzun dahili test", "Extended self-test", lang), L("Kapsamlı firmware öz testi. İş yükünü etkileyebilir ve uzun sürebilir.", "Runs a full surface firmware self-test. May affect I/O throughput while active.", lang), "long_test", L("Uzun testi başlat", "Run extended test", lang), !live || !state?.admin || !d.capabilities.self_test)}${toolCard("refresh", "SSD ReTrim", L("Windows’a boş blokları yeniden bildirmesini söyler. Seçilen NTFS / ReFS bölümü doğrulanır.", "Asks Windows to re-trim free blocks on the selected NTFS / ReFS volume.", lang), "retrim", L("ReTrim iste", "Run ReTrim", lang), !live || !state?.admin || d.type === "HDD" || !canStart(state, d))}</div>
     <article class="card settings-card"><div class="section-title"><div><h2>${L("Uygulama tercihleri", "Application preferences", lang)}</h2><p>${L("Windows masaüstü entegrasyonu ve hesaplama ayarları", "Desktop integration, language, and health calculation settings", lang)}</p></div>${pill("RUST + TAURI 2", "ok")}</div>
       <div class="setting-row"><span>${icon("folder")}<span><strong>${L("Depolama modu", "Storage mode", lang)}</strong><small>${state?.portable ? L("Tüm veriler uygulamanın yanındaki .\\data klasöründe tutulur; %LOCALAPPDATA% kullanılmaz.", "All data stays in the .\\data folder next to the app; nothing is written to %LOCALAPPDATA%.", lang) : L("Veriler %LOCALAPPDATA% altında tutulur (standart kurulum).", "Data is stored under %LOCALAPPDATA% (standard install).", lang)}</small></span></span><div class="inline-actions">${pill(state?.portable ? L("Taşınabilir (Portable)", "Portable", lang) : L("Standart kurulum", "Standard install", lang), state?.portable ? "ok" : "")}${state?.portable && state?.data_dir ? `<code class="mono">${e(state.data_dir)}</code>` : ""}</div></div>
@@ -2435,7 +2485,7 @@ function render() {
     page !== "tools"
       ? `<div class="update-banner" role="status"><div class="update-banner-main">${icon("info")}<div><strong>${L(`Yeni sürüm hazır: ${e(updateStatus.latest ?? "")}`, `New release available: ${e(updateStatus.latest ?? "")}`, lang)}</strong><p>${(isPortableEdition() ? L("Resmi taşınabilir .zip, SHA-256 ile doğrulanarak .\\data\\updates klasörüne indirilir.", "The official portable .zip is downloaded to .\\data\\updates and verified with SHA-256.", lang) : L("Resmi GitHub sürümü SHA-256 doğrulaması ile tek tıkla kurulabilir.", "Official GitHub release verified with SHA-256 — one click to install.", lang))}</p></div></div><div class="inline-actions">${updateStatus.download_url && updateStatus.asset_name ? button("install-update", (isPortableEdition() ? L("Taşınabilir .zip İndir (SHA-256)", "Download Portable .zip (SHA-256)", lang) : L("İndir ve Güncelle (SHA-256)", "Download &amp; Update (SHA-256)", lang)), "export", "compact primary", pending) : ""}${updateStatus.url ? button("open-release", L("Sürüm Notları", "Release Notes", lang), "arrow", "compact quiet", pending) : ""}${button("dismiss-update-banner", L("Daha sonra", "Later", lang), "stop", "compact quiet", false)}</div></div>`
       : "";
-  root.innerHTML = `${navigation()}<div class="workspace">${header(d)}<main id="main" tabindex="-1">${connectionError ? `<div class="error-banner">${icon("alert")}${e(translateBackendError(connectionError, lang))}</div>` : ""}${state?.error ? `<div class="error-banner">${icon("alert")}${e(translateBackendError(state.error, lang))}</div>` : ""}${partialBanner}${updateBanner}${state?.source === "replay" ? `<div class="replay-banner">${icon("history")}${L("Kaydedilmiş SMART ölçümleri görüntüleniyor. Canlı disk işlemleri devre dışı.", "Snapshot replay active. Live disk operations are disabled.", lang)}</div>` : ""}${content}<footer class="page-footer"><span>${icon("shield")}SSD Sentinel <b>v${e(state?.version ?? "1.11.0")}</b></span><span>${L("Yerel ölçüm. Açık veri. Bilinçli karar.", "Local telemetry. Transparent data. Informed action.", lang)}</span><span class="rust-badge">Rust <i>+</i> Tauri</span></footer></main>${state?.job && active(state.job) ? `<div class="active-job-bar"><span class="live-dot"></span><div><strong>${e(state.job.model)} · ${e(fmtVolume(state.job.letter))}</strong><small>${e(translateJobPhase(state.job.phase, lang))}</small></div><progress max="100" value="${state.job.progress}"></progress><b>${state.job.progress}%</b>${button("cancel-job", L("Durdur", "Stop", lang), "stop", "compact danger", state.job.status === "cancelling")}</div>` : ""}</div>`;
+  root.innerHTML = `${navigation()}<div class="workspace">${header(d)}<main id="main" tabindex="-1">${connectionError ? `<div class="error-banner">${icon("alert")}${e(translateBackendError(connectionError, lang))}</div>` : ""}${state?.error ? `<div class="error-banner">${icon("alert")}${e(translateBackendError(state.error, lang))}</div>` : ""}${partialBanner}${updateBanner}${state?.source === "replay" ? `<div class="replay-banner">${icon("history")}${L("Kaydedilmiş SMART ölçümleri görüntüleniyor. Canlı disk işlemleri devre dışı.", "Snapshot replay active. Live disk operations are disabled.", lang)}</div>` : ""}${content}<footer class="page-footer"><span>${icon("shield")}SSD Sentinel <b>v${e(state?.version ?? "1.12.0")}</b></span><span>${L("Yerel ölçüm. Açık veri. Bilinçli karar.", "Local telemetry. Transparent data. Informed action.", lang)}</span><span class="rust-badge">Rust <i>+</i> Tauri</span></footer></main>${state?.job && active(state.job) ? `<div class="active-job-bar"><span class="live-dot"></span><div><strong>${e(state.job.model)} · ${e(fmtVolume(state.job.letter))}</strong><small>${e(translateJobPhase(state.job.phase, lang))}</small></div><progress max="100" value="${state.job.progress}"></progress><b>${state.job.progress}%</b>${button("cancel-job", L("Durdur", "Stop", lang), "stop", "compact danger", state.job.status === "cancelling")}</div>` : ""}</div>`;
   const recoveryPageCheckbox = root.querySelector<HTMLInputElement>("#rec-select-page[data-partial]");
   if (recoveryPageCheckbox) recoveryPageCheckbox.indeterminate = true;
   document.querySelector("#main")!.scrollTop = scroll;
@@ -3945,6 +3995,7 @@ root.addEventListener("click", (event) => {
   }
   if (target.dataset.page || target.dataset.goto) {
     page = (target.dataset.page ?? target.dataset.goto) as Page;
+    if (page==="tools" && state?.platform==="windows" && state.source==="live") void autoPrepAction(null);
     render();
     document.querySelector("#main")!.scrollTop = 0;
     return;
@@ -4130,6 +4181,12 @@ root.addEventListener("click", (event) => {
   }
   const action = target.dataset.action;
   const d = disk();
+  if(action==="auto-prep-add"){void autoPrepAction(null,true);return;}
+  if (action === "quick-folder" || action === "quick-files") {
+    void runQuickOpen(action === "quick-folder");
+    return;
+  }
+
   if (action === "theme") {
     document.documentElement.dataset.theme =
       document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -4552,6 +4609,8 @@ root.addEventListener("change", (event) => {
             ),
       );
     });
+  else if (t.id === "app-cache-setting") void autoPrepAction(t.checked);
+  else if (t.id === "app-cache-auto-select") void autoPrepAction(null,false,t.checked);
   else if (t.id === "autostart-setting" && state)
     void run(async () => {
       const res = await invoke<{ message?: string }>("optimize_action", {
@@ -4567,6 +4626,7 @@ root.addEventListener("change", (event) => {
     });
 });
 void poll();
+window.setInterval(()=>{if(!document.hidden && page==="tools" && state?.source==="live" && state.platform==="windows" && !autoPrepPending) void autoPrepAction(null);},10000);
 window.setInterval(() => {
   if (!document.hidden || active(state?.job)) void poll();
 }, 2000);

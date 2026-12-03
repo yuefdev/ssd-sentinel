@@ -1,6 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    #[cfg(all(windows, feature = "desktop"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--hdd-folder")) {
+        let code = std::env::args_os().nth(2).map_or(1, |p| {
+            ssd_sentinel_core::desktop::show_folder(std::path::Path::new(&p))
+        });
+        std::process::exit(code);
+    }
+
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     #[cfg(target_os = "linux")]

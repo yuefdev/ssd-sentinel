@@ -354,6 +354,7 @@ impl Core {
 
     pub fn state(&self) -> Value {
         let mut data = lock(&self.data).clone();
+        data["platform"] = json!(std::env::consts::OS);
         data["version"] = json!(env!("CARGO_PKG_VERSION"));
         data["backend"] = json!(if cfg!(target_os = "linux") {
             if cfg!(all(feature = "desktop", not(feature = "native-gui"))) {

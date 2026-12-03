@@ -181,10 +181,10 @@ try {
           return structuredClone(
             window.__fixture.mockUpdate || {
               repo: "yuefdev/ssd-sentinel",
-              current: "1.11.0",
+              current: "1.12.0",
               status: "up_to_date",
-              latest: "v1.11.0",
-              url: "https://github.com/yuefdev/ssd-sentinel/releases/tag/v1.11.0",
+              latest: "v1.12.0",
+              url: "https://github.com/yuefdev/ssd-sentinel/releases/tag/v1.12.0",
               download_url: null,
               asset_name: null,
               asset_size: null,
@@ -2050,7 +2050,7 @@ try {
   await page.evaluate(() => {
     window.__fixture.mockUpdate = {
       repo: "yuefdev/ssd-sentinel",
-      current: "1.11.0",
+      current: "1.12.0",
       status: "update_available",
       latest: "v2.0.0",
       url: "https://github.com/yuefdev/ssd-sentinel/releases/tag/v2.0.0",
@@ -2250,6 +2250,7 @@ try {
     const nowIso = "2026-11-27T10:00:00Z";
     ps.language = "en";
     ps.source = "live";
+    ps.platform = "windows";
     ps.stale = false;
     ps.busy = false;
     ps.admin = true;
@@ -2565,6 +2566,8 @@ try {
             switch (cmd) {
               case "get_state":
                 return structuredClone(f.state);
+              case "app_cache_config":
+                return { enabled: true, autoSelect: true, status: { reason: "learning" } };
               case "get_history":
                 return structuredClone(f.histories[args.diskId] || []);
               case "get_events":
@@ -2592,7 +2595,7 @@ try {
               case "check_updates":
                 return {
                   repo: "yuefdev/ssd-sentinel",
-                  current: "1.11.0",
+                  current: "1.12.0",
                   status: "update_available",
                   portable: true,
                   asset_kind: "portable_zip",
@@ -2767,6 +2770,8 @@ try {
           }
         }
         if (view === "tools") {
+          await expect(pp.locator("#app-cache-auto-select")).toBeChecked();
+          await expect(pp.locator("#hdd-quick-open")).toContainText("Waiting for you to use a supported app.");
           if (!/Storage mode/.test(text) || !/Portable/.test(text)) purityIssues.push("tools: portable storage mode row missing");
           if (!text.includes("D:\\Tools\\SSD-Sentinel\\data")) purityIssues.push("tools: portable data folder not shown");
           await pp.locator('[data-action="check-updates"]').click();

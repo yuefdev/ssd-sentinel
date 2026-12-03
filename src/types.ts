@@ -583,6 +583,7 @@ export interface AppState {
   admin: boolean;
   updating: boolean;
   stale: boolean;
+  platform?: string;
   busy: boolean;
   updated_at: string | null;
   error: string | null;
