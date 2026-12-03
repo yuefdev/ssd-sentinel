@@ -2250,6 +2250,7 @@ try {
     const nowIso = "2026-11-27T10:00:00Z";
     ps.language = "en";
     ps.source = "live";
+    ps.platform = "windows";
     ps.stale = false;
     ps.busy = false;
     ps.admin = true;
@@ -2565,6 +2566,8 @@ try {
             switch (cmd) {
               case "get_state":
                 return structuredClone(f.state);
+              case "app_cache_config":
+                return { enabled: true, autoSelect: true, status: { reason: "learning" } };
               case "get_history":
                 return structuredClone(f.histories[args.diskId] || []);
               case "get_events":
@@ -2767,6 +2770,8 @@ try {
           }
         }
         if (view === "tools") {
+          await expect(pp.locator("#app-cache-auto-select")).toBeChecked();
+          await expect(pp.locator("#hdd-quick-open")).toContainText("Waiting for you to use a supported app.");
           if (!/Storage mode/.test(text) || !/Portable/.test(text)) purityIssues.push("tools: portable storage mode row missing");
           if (!text.includes("D:\\Tools\\SSD-Sentinel\\data")) purityIssues.push("tools: portable data folder not shown");
           await pp.locator('[data-action="check-updates"]').click();
