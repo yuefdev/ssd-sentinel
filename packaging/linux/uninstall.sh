@@ -29,6 +29,8 @@ if [[ "$MODE" == "system" ]]; then
     /usr/share/icons/hicolor/32x32/apps/com.ssdsentinel.desktop.png \
     /usr/share/icons/hicolor/128x128/apps/com.ssdsentinel.desktop.png \
     /usr/share/icons/hicolor/256x256/apps/com.ssdsentinel.desktop.png
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database /usr/share/applications || true
+  command -v gtk-update-icon-cache >/dev/null 2>&1 && [[ -d /usr/share/icons/hicolor ]] && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
   echo "Uninstalled system SSD Sentinel files (user data left intact)."
 else
   DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
@@ -38,5 +40,7 @@ else
     "$DATA_HOME/icons/hicolor/32x32/apps/com.ssdsentinel.desktop.png" \
     "$DATA_HOME/icons/hicolor/128x128/apps/com.ssdsentinel.desktop.png" \
     "$DATA_HOME/icons/hicolor/256x256/apps/com.ssdsentinel.desktop.png"
+  command -v update-desktop-database >/dev/null 2>&1 && [[ -d "$DATA_HOME/applications" ]] && update-desktop-database "$DATA_HOME/applications" || true
+  command -v gtk-update-icon-cache >/dev/null 2>&1 && [[ -d "$DATA_HOME/icons/hicolor" ]] && gtk-update-icon-cache -q -t -f "$DATA_HOME/icons/hicolor" || true
   echo "Uninstalled user SSD Sentinel binaries/shortcuts (data in $DATA_HOME/ssd-sentinel left intact)."
 fi
