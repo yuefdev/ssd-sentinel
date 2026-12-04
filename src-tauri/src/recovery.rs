@@ -5428,22 +5428,32 @@ pub mod linux_rec {
             }
             if let Some(ref f) = self.direct_file {
                 let fd = f.as_raw_fd();
-                let rc = unsafe {
-                    libc::pread(
-                        fd,
-                        dst.as_mut_ptr().cast::<libc::c_void>(),
-                        dst.len(),
-                        offset as libc::off_t,
-                    )
-                };
-                if rc < 0 {
-                    return Err(format!(
-                        "Ham okuma hatası ({} @ {offset}): {}",
-                        self.device,
-                        std::io::Error::last_os_error()
-                    ));
+                let mut filled = 0usize;
+                while filled < dst.len() {
+                    let rc = unsafe {
+                        libc::pread(
+                            fd,
+                            dst[filled..].as_mut_ptr().cast::<libc::c_void>(),
+                            dst.len() - filled,
+                            offset.saturating_add(filled as u64) as libc::off_t,
+                        )
+                    };
+                    if rc < 0 {
+                        let err = std::io::Error::last_os_error();
+                        if err.raw_os_error() == Some(libc::EINTR) {
+                            continue;
+                        }
+                        return Err(format!(
+                            "Ham okuma hatası ({} @ {offset}): {err}",
+                            self.device
+                        ));
+                    }
+                    if rc == 0 {
+                        break;
+                    }
+                    filled += rc as usize;
                 }
-                return Ok(rc as usize);
+                return Ok(filled);
             }
 
             let mut filled = 0usize;

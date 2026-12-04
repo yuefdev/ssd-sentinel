@@ -9,7 +9,7 @@ use ssd_sentinel_core::{
     linux_priv::{self, HelperOp},
     model,
     optimize::OptimizeRequest,
-    platform_linux,
+    platform_linux, process,
     recovery::{self, linux_rec},
     tiering,
 };
@@ -127,6 +127,39 @@ fn io_linux_runs_sequential_and_random_bench_in_tempdir() {
     )
     .expect("io_linux random read");
     assert!(r_res["iops"].as_f64().unwrap_or(0.0) > 0.0);
+}
+
+#[test]
+fn io_linux_rejects_invalid_direction_undersized_file_and_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let bench_file = dir.path().join("small.dat");
+    fs::write(&bench_file, vec![0u8; 2048]).unwrap();
+    let row = Row {
+        id: "seq".into(),
+        name: "Seq 64K".into(),
+        block_kib: 64,
+        queue: 1,
+        threads: 1,
+        random: false,
+    };
+
+    let cancel = AtomicBool::new(false);
+    assert!(io_linux::run(&bench_file, 2048, &row, "bogus", 1, false, &cancel).is_err());
+    assert!(io_linux::run(&bench_file, 0, &row, "read", 1, false, &cancel).is_err());
+    assert!(io_linux::run(&bench_file, 2048, &row, "read", 1, false, &cancel).is_err());
+
+    let pre_cancelled = AtomicBool::new(true);
+    let err = io_linux::run(
+        &bench_file,
+        64 * 1024,
+        &row,
+        "read",
+        1,
+        false,
+        &pre_cancelled,
+    )
+    .unwrap_err();
+    assert_eq!(err, process::CANCELLED);
 }
 
 #[test]
