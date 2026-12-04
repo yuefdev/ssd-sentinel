@@ -333,6 +333,45 @@ fn xdg_autostart_creates_and_rolls_back_desktop_entry_in_isolated_config_home() 
 fn polkit_helper_allowlist_rejects_traversal_passwd_and_invalid_inputs() {
     assert!(!linux_priv::is_valid_block_dev_path("/etc/passwd"));
     assert!(!linux_priv::is_valid_block_dev_path("/dev/../etc/shadow"));
+    assert!(!linux_priv::is_valid_block_dev_path("/dev/./sda"));
+    assert!(!linux_priv::is_valid_block_dev_path("/dev//sda"));
+    for unsafe_dev in [
+        "/dev/mem",
+        "/dev/kmem",
+        "/dev/port",
+        "/dev/null",
+        "/dev/shm/evil",
+        "/dev/tty0",
+        "/dev/fd/0",
+    ] {
+        assert!(
+            !linux_priv::is_valid_block_dev_path(unsafe_dev),
+            "unsafe device should be rejected: {unsafe_dev}"
+        );
+        assert!(linux_priv::execute_op_local(HelperOp::RawDeviceRead {
+            device: unsafe_dev.into(),
+            offset: 0,
+            len: 512,
+            direct: false,
+            include_data: false,
+        })
+        .is_err());
+    }
+    for ok_dev in [
+        "/dev/nvme0n1",
+        "/dev/nvme0",
+        "/dev/sda",
+        "/dev/disk/by-id/nvme-test_123",
+    ] {
+        assert!(
+            linux_priv::is_valid_block_dev_path(ok_dev),
+            "valid device path should be allowed: {ok_dev}"
+        );
+    }
+    let hex = linux_priv::encode_hex(b"Sentinel\x00\xff");
+    assert_eq!(linux_priv::decode_hex(&hex).unwrap(), b"Sentinel\x00\xff");
+    assert!(linux_priv::decode_hex("abc").is_err());
+    assert!(linux_priv::decode_hex("zz").is_err());
     assert!(linux_priv::validate_writable_sysfs_path("/etc/shadow").is_err());
     assert!(linux_priv::validate_writable_sysfs_path("/sys/block/../kernel/panic").is_err());
 
