@@ -115,8 +115,8 @@ fn shutdown_waits_for_admitted_maintenance_scope_and_rejects_new_actions() {
     let flag = released.clone();
     let worker = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(200));
-        drop(permit);
         flag.store(true, Ordering::SeqCst);
+        drop(permit);
     });
     let start = Instant::now();
     core.shutdown();
