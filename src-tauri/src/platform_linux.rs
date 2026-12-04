@@ -84,23 +84,51 @@ pub fn statvfs_bytes(path: &Path) -> Option<(u64, u64)> {
 }
 
 fn unescape_mount_field(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let mut out = Vec::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && bytes[i + 1..i + 4].iter().all(|b| matches!(b, b'0'..=b'7'))
+        {
             if let Ok(oct) = std::str::from_utf8(&bytes[i + 1..i + 4]) {
                 if let Ok(val) = u8::from_str_radix(oct, 8) {
-                    out.push(val as char);
+                    out.push(val);
                     i += 4;
                     continue;
                 }
             }
         }
-        out.push(bytes[i] as char);
+        out.push(bytes[i]);
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn unescape_udev_label(raw: &str) -> String {
+    let mut out = Vec::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && bytes[i + 1] == b'x'
+            && bytes[i + 2].is_ascii_hexdigit()
+            && bytes[i + 3].is_ascii_hexdigit()
+        {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 4]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 4;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 pub fn parse_mountinfo_str(content: &str) -> Vec<MountEntry> {
@@ -216,21 +244,15 @@ pub fn parse_diskstats_str(content: &str) -> Vec<DiskStatRow> {
 }
 
 pub fn parse_pcie_gen(raw: &str) -> Option<u64> {
-    let trimmed = raw.trim();
-    if trimmed.starts_with("2.5") {
-        Some(1)
-    } else if trimmed.starts_with("5.0") || trimmed.starts_with("5 ") {
-        Some(2)
-    } else if trimmed.starts_with("8.0") || trimmed.starts_with("8 ") {
-        Some(3)
-    } else if trimmed.starts_with("16.0") || trimmed.starts_with("16 ") {
-        Some(4)
-    } else if trimmed.starts_with("32.0") || trimmed.starts_with("32 ") {
-        Some(5)
-    } else if trimmed.starts_with("64.0") || trimmed.starts_with("64 ") {
-        Some(6)
-    } else {
-        None
+    let speed = raw.split_whitespace().next()?;
+    match speed {
+        "2.5" | "2.50" => Some(1),
+        "5" | "5.0" | "5.00" => Some(2),
+        "8" | "8.0" | "8.00" => Some(3),
+        "16" | "16.0" | "16.00" => Some(4),
+        "32" | "32.0" | "32.00" => Some(5),
+        "64" | "64.0" | "64.00" => Some(6),
+        _ => None,
     }
 }
 
@@ -420,7 +442,7 @@ fn read_os_release_pretty() -> Option<String> {
     let txt = fs::read_to_string("/etc/os-release").ok()?;
     for line in txt.lines() {
         if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
-            return Some(val.trim_matches('"').trim().to_owned());
+            return Some(val.trim_matches(['"', '\'']).trim().to_owned());
         }
     }
     None
@@ -619,7 +641,7 @@ pub fn inventory(cancel: &AtomicBool) -> Result<Value, String> {
         let label = by_label_map
             .get(&canonical_src)
             .and_then(|v| v.first())
-            .map(|s| unescape_mount_field(s))
+            .map(|s| unescape_udev_label(s))
             .or_else(|| {
                 if m.mount_point == "/" {
                     Some("Root".to_owned())
@@ -876,8 +898,8 @@ pub fn performance(previous: &mut Value, cancel: &AtomicBool) -> Result<Value, S
                     let w_lat = (d_writes > 0).then(|| d_ms_w as f64 / d_writes as f64);
                     let busy = ((d_busy_ms as f64 / dt_ms) * 100.0).clamp(0.0, 100.0);
                     (
-                        (d_sec_r * 512) as f64 / dt,
-                        (d_sec_w * 512) as f64 / dt,
+                        (d_sec_r as f64) * 512.0 / dt,
+                        (d_sec_w as f64) * 512.0 / dt,
                         d_reads as f64 / dt,
                         d_writes as f64 / dt,
                         busy,
