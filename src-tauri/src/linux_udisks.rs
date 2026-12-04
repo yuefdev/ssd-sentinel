@@ -122,16 +122,30 @@ fn kelvin_to_celsius(k: f64) -> Option<i64> {
     }
 }
 
-fn ata_pretty_raw(pretty: i64, pretty_unit: i32) -> u64 {
-    if pretty < 0 {
+fn ata_pretty_raw(id: u8, pretty: i64, pretty_unit: i32) -> u64 {
+    if pretty < 0 || pretty_unit == 0 {
         return 0;
     }
     match pretty_unit {
-        // UDisks2 pretty_unit 2 = milliseconds -> hours for attr 9
-        2 => (pretty as u64) / 3_600_000,
-        // 3 = millikelvin -> Celsius
-        3 => ((pretty as f64 / 1000.0) - 273.15).round().max(0.0) as u64,
+        // UDisks2 SkSmartAttributeUnit: 1=dimensionless, 2=ms, 3=sectors, 4=millikelvin
+        1 | 3 => pretty as u64,
+        2 => {
+            if id == 9 {
+                (pretty as u64) / 3_600_000
+            } else {
+                pretty as u64
+            }
+        }
+        4 => ((pretty as f64 / 1000.0) - 273.15).round().max(0.0) as u64,
         _ => pretty as u64,
+    }
+}
+
+fn ata_when_failed(value: i32, thresh: i32) -> &'static str {
+    if value >= 0 && thresh > 0 && value <= thresh {
+        "now"
+    } else {
+        ""
     }
 }
 
@@ -395,18 +409,14 @@ fn build_ata_snapshot(
     let mut poh_from_attr: Option<u64> = None;
     let mut cycles_from_attr: Option<u64> = None;
     for (id, name, _flags, value, worst, thresh, pretty, pretty_unit, _extra) in attrs {
-        let raw_val = ata_pretty_raw(pretty, pretty_unit);
+        let raw_val = ata_pretty_raw(id, pretty, pretty_unit);
         if id == 9 && raw_val > 0 {
             poh_from_attr = Some(raw_val);
         }
         if id == 12 {
             cycles_from_attr = Some(raw_val);
         }
-        let when_failed = if thresh > 0 && value <= thresh {
-            "now"
-        } else {
-            ""
-        };
+        let when_failed = ata_when_failed(value, thresh);
         table.push(json!({
             "id": id,
             "name": name,
@@ -454,4 +464,40 @@ fn build_ata_snapshot(
         },
         "ata_smart_attributes": { "table": table }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ata_pretty_raw_respects_udisks2_units_and_attr9_only() {
+        assert_eq!(ata_pretty_raw(5, 12, 0), 0);
+        assert_eq!(ata_pretty_raw(5, -5, 1), 0);
+        assert_eq!(ata_pretty_raw(12, 420, 1), 420);
+        assert_eq!(ata_pretty_raw(9, 10 * 3_600_000, 2), 10);
+        assert_eq!(ata_pretty_raw(3, 2500, 2), 2500);
+        // Unit 3 is sectors (must not be converted as millikelvin)
+        assert_eq!(ata_pretty_raw(5, 8, 3), 8);
+        assert_eq!(ata_pretty_raw(197, 3, 3), 3);
+        // Unit 4 is millikelvin
+        assert_eq!(ata_pretty_raw(194, 313_150, 4), 40);
+        assert_eq!(ata_pretty_raw(190, 250_000, 4), 0);
+    }
+
+    #[test]
+    fn kelvin_to_celsius_validates_reasonable_bounds() {
+        assert_eq!(kelvin_to_celsius(313.15), Some(40));
+        assert_eq!(kelvin_to_celsius(0.0), None);
+        assert_eq!(kelvin_to_celsius(600.0), None);
+    }
+
+    #[test]
+    fn ata_when_failed_ignores_unavailable_negative_values() {
+        assert_eq!(ata_when_failed(-1, 36), "");
+        assert_eq!(ata_when_failed(100, 0), "");
+        assert_eq!(ata_when_failed(36, 36), "now");
+        assert_eq!(ata_when_failed(20, 36), "now");
+        assert_eq!(ata_when_failed(100, 36), "");
+    }
 }

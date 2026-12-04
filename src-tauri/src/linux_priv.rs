@@ -150,6 +150,12 @@ pub fn shutdown_helper() {
     *guard = None;
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+}
+
 pub fn find_trusted_binary(names: &[&str]) -> Option<PathBuf> {
     let prefixes = [
         "/usr/sbin",
@@ -163,17 +169,19 @@ pub fn find_trusted_binary(names: &[&str]) -> Option<PathBuf> {
     for name in names {
         for dir in prefixes {
             let candidate = Path::new(dir).join(name);
-            if candidate.is_file() {
+            if is_executable_file(&candidate) {
                 return Some(candidate);
             }
         }
     }
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            for name in names {
-                let candidate = dir.join(name);
-                if candidate.is_file() {
-                    return Some(candidate);
+    if !is_root() {
+        if let Some(paths) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&paths) {
+                for name in names {
+                    let candidate = dir.join(name);
+                    if is_executable_file(&candidate) {
+                        return Some(candidate);
+                    }
                 }
             }
         }
@@ -303,7 +311,32 @@ pub fn is_valid_block_dev_path(dev: &str) -> bool {
         return false;
     }
     let rest = &dev["/dev/".len()..];
-    if rest.is_empty() || rest.contains("..") {
+    if rest.is_empty()
+        || rest
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return false;
+    }
+    let first_seg = rest.split('/').next().unwrap_or("");
+    if matches!(
+        first_seg,
+        "mem"
+            | "kmem"
+            | "port"
+            | "null"
+            | "zero"
+            | "full"
+            | "random"
+            | "urandom"
+            | "shm"
+            | "fd"
+            | "pts"
+            | "stdin"
+            | "stdout"
+            | "stderr"
+    ) || first_seg.starts_with("tty")
+    {
         return false;
     }
     rest.bytes()
@@ -461,18 +494,52 @@ const BLKGETSIZE64: libc::c_ulong = 0x8004_1272;
 // FITRIM = _IOWR('X', 121, struct fstrim_range) = 0xC0185879
 const FITRIM_IOCTL: libc::c_ulong = 0xC018_5879;
 
+fn ensure_fd_is_block_device(file: &std::fs::File, device: &str) -> Result<(), String> {
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("{device} incelenemedi: {e}"))?;
+    if !meta.file_type().is_block_device() {
+        return Err(format!("{device} bir blok aygıtı değil."));
+    }
+    Ok(())
+}
+
+struct RawAlignedBuf {
+    ptr: *mut u8,
+    layout: std::alloc::Layout,
+}
+
+impl RawAlignedBuf {
+    fn new_zeroed(aligned_len: usize) -> Result<Self, String> {
+        let layout = std::alloc::Layout::from_size_align(aligned_len, 4096)
+            .map_err(|e| format!("Bellek hizalaması başarısız: {e}"))?;
+        let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+        if ptr.is_null() {
+            return Err("4K hizalı okuma arabelleği ayrılamadı.".into());
+        }
+        Ok(Self { ptr, layout })
+    }
+
+    fn as_mut_slice(&mut self, len: usize) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, len) }
+    }
+}
+
+impl Drop for RawAlignedBuf {
+    fn drop(&mut self) {
+        unsafe { std::alloc::dealloc(self.ptr, self.layout) };
+    }
+}
+
 pub fn query_block_device_size(device: &str) -> Result<u64, String> {
     if !is_valid_block_dev_path(device) {
         return Err("Geçersiz blok aygıt yolu.".into());
-    }
-    let meta = std::fs::metadata(device).map_err(|e| format!("{device} incelenemedi: {e}"))?;
-    if !meta.file_type().is_block_device() {
-        return Err(format!("{device} bir blok aygıtı değil."));
     }
     let file = OpenOptions::new()
         .read(true)
         .open(device)
         .map_err(|e| format!("{device} açılamadı: {e}"))?;
+    ensure_fd_is_block_device(&file, device)?;
     let mut bytes: u64 = 0;
     let rc = unsafe { libc::ioctl(file.as_raw_fd(), BLKGETSIZE64 as _, &mut bytes) };
     if rc != 0 {
@@ -497,59 +564,83 @@ pub fn read_raw_device_chunk(
     let clamped_len = len.clamp(512, 8 * 1024 * 1024);
     let aligned_len = clamped_len.div_ceil(4096) * 4096;
 
-    let open_res = if direct {
-        OpenOptions::new()
+    let (mut file, mut used_direct) = if direct {
+        match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECT)
             .open(device)
-            .or_else(|_| OpenOptions::new().read(true).open(device))
+        {
+            Ok(f) => (f, true),
+            Err(_) => (
+                OpenOptions::new()
+                    .read(true)
+                    .open(device)
+                    .map_err(|e| format!("{device} açılamadı: {e}"))?,
+                false,
+            ),
+        }
     } else {
-        OpenOptions::new().read(true).open(device)
+        (
+            OpenOptions::new()
+                .read(true)
+                .open(device)
+                .map_err(|e| format!("{device} açılamadı: {e}"))?,
+            false,
+        )
     };
-    let file = open_res.map_err(|e| format!("{device} açılamadı: {e}"))?;
-    let fd = file.as_raw_fd();
+    ensure_fd_is_block_device(&file, device)?;
 
     // Allocate 4K-aligned buffer so O_DIRECT works cleanly across all block drivers.
-    let layout = std::alloc::Layout::from_size_align(aligned_len, 4096)
-        .map_err(|e| format!("Bellek hizalaması başarısız: {e}"))?;
-    let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
-    if ptr.is_null() {
-        return Err("4K hizalı okuma arabelleği ayrılamadı.".into());
-    }
-    let buf = unsafe { std::slice::from_raw_parts_mut(ptr, aligned_len) };
+    let mut aligned_buf = RawAlignedBuf::new_zeroed(aligned_len)?;
+    let buf = aligned_buf.as_mut_slice(aligned_len);
 
     let started = Instant::now();
-    let read_res = unsafe {
-        libc::pread(
-            fd,
-            buf.as_mut_ptr().cast::<libc::c_void>(),
-            clamped_len,
-            offset as libc::off_t,
-        )
+    let mut read_req = if used_direct {
+        aligned_len
+    } else {
+        clamped_len
+    };
+    let read_bytes = loop {
+        let rc = unsafe {
+            libc::pread(
+                file.as_raw_fd(),
+                buf.as_mut_ptr().cast::<libc::c_void>(),
+                read_req,
+                offset as libc::off_t,
+            )
+        };
+        if rc >= 0 {
+            break rc as usize;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        if used_direct && err.raw_os_error() == Some(libc::EINVAL) {
+            file = OpenOptions::new()
+                .read(true)
+                .open(device)
+                .map_err(|e| format!("{device} açılamadı: {e}"))?;
+            ensure_fd_is_block_device(&file, device)?;
+            used_direct = false;
+            read_req = clamped_len;
+            continue;
+        }
+        return Err(format!("Ham okuma hatası (LBA offset {offset}): {err}"));
     };
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
 
-    let out = if read_res < 0 {
-        let err = std::io::Error::last_os_error();
-        Err(format!("Ham okuma hatası (LBA offset {offset}): {err}"))
+    let n = read_bytes.min(clamped_len);
+    let hex = if include_data {
+        Value::String(encode_hex(&buf[..n]))
     } else {
-        let n = (read_res as usize).min(clamped_len);
-        let hex = if include_data {
-            Value::String(encode_hex(&buf[..n]))
-        } else {
-            Value::Null
-        };
-        Ok(json!({
-            "bytes_read": n,
-            "latency_ms": elapsed_ms,
-            "data_hex": hex
-        }))
+        Value::Null
     };
-
-    unsafe {
-        std::alloc::dealloc(ptr, layout);
-    }
-    out
+    Ok(json!({
+        "bytes_read": n,
+        "latency_ms": elapsed_ms,
+        "data_hex": hex
+    }))
 }
 
 pub fn trim_mount_point_local(mount_point: &str) -> Result<Value, String> {
@@ -675,6 +766,9 @@ pub fn execute_op_local(op: HelperOp) -> Result<Value, String> {
             if !is_valid_block_dev_path(&device) {
                 return Err("Geçersiz blok aygıtı.".into());
             }
+            if !std::fs::metadata(&device).is_ok_and(|m| m.file_type().is_block_device()) {
+                return Err(format!("{device} bir blok aygıtı değil."));
+            }
             let hdparm = find_trusted_binary(&["hdparm"])
                 .ok_or_else(|| "hdparm sistemde bulunamadı.".to_string())?;
             let flag = if enable { "-W1" } else { "-W0" };
@@ -692,6 +786,9 @@ pub fn execute_op_local(op: HelperOp) -> Result<Value, String> {
         HelperOp::HdparmApm { device, level } => {
             if !is_valid_block_dev_path(&device) {
                 return Err("Geçersiz blok aygıtı.".into());
+            }
+            if !std::fs::metadata(&device).is_ok_and(|m| m.file_type().is_block_device()) {
+                return Err(format!("{device} bir blok aygıtı değil."));
             }
             let hdparm = find_trusted_binary(&["hdparm"])
                 .ok_or_else(|| "hdparm sistemde bulunamadı.".to_string())?;
@@ -737,6 +834,9 @@ pub fn execute_op_local(op: HelperOp) -> Result<Value, String> {
         HelperOp::FsCheckReadOnly { device, fstype } => {
             if !is_valid_block_dev_path(&device) {
                 return Err("Geçersiz blok aygıtı.".into());
+            }
+            if !std::fs::metadata(&device).is_ok_and(|m| m.file_type().is_block_device()) {
+                return Err(format!("{device} bir blok aygıtı değil."));
             }
             let fs = fstype.to_ascii_lowercase();
             let (bin, args): (&str, Vec<&str>) = match fs.as_str() {

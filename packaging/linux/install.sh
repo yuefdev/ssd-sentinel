@@ -48,6 +48,7 @@ else
   DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
   install -Dm755 "$BIN_PATH" "$BIN_HOME/ssd-sentinel"
   install -Dm644 "$SCRIPT_DIR/com.ssdsentinel.desktop.desktop" "$DATA_HOME/applications/com.ssdsentinel.desktop.desktop"
+  sed -i "s|^Exec=ssd-sentinel |Exec=${BIN_HOME}/ssd-sentinel |" "$DATA_HOME/applications/com.ssdsentinel.desktop.desktop"
   install -Dm644 "$SCRIPT_DIR/com.ssdsentinel.desktop.metainfo.xml" "$DATA_HOME/metainfo/com.ssdsentinel.desktop.metainfo.xml"
   install -Dm644 "$REPO_ROOT/src-tauri/icons/32x32.png" "$DATA_HOME/icons/hicolor/32x32/apps/com.ssdsentinel.desktop.png"
   install -Dm644 "$REPO_ROOT/src-tauri/icons/128x128.png" "$DATA_HOME/icons/hicolor/128x128/apps/com.ssdsentinel.desktop.png"

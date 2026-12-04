@@ -199,6 +199,21 @@ fn smart_args_to_helper_op(args: &[String]) -> Option<crate::linux_priv::HelperO
             mode: t_arg.to_owned(),
         });
     }
+    if let Some(s_arg) = args
+        .windows(2)
+        .find(|w| w[0] == "-s")
+        .map(|w| w[1].as_str())
+    {
+        if let Some(lvl_str) = s_arg.strip_prefix("apm,") {
+            if let Ok(level) = lvl_str.parse::<u8>() {
+                return Some(HelperOp::SmartApm {
+                    device,
+                    device_type,
+                    level,
+                });
+            }
+        }
+    }
     let mode = if args.iter().any(|a| a == "-a") {
         "all"
     } else if args.iter().any(|a| a == "-H" || a == "-A") {
@@ -2268,5 +2283,50 @@ mod tests {
         assert_eq!(language_from_win32_lang_id(0x0809), "en");
         assert_eq!(language_from_win32_lang_id(0x0407), "en");
         assert_eq!(language_from_win32_lang_id(0), "en");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_helper_map_tests {
+    use super::*;
+    use crate::linux_priv::HelperOp;
+
+    fn vecs(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn smart_args_to_helper_op_maps_all_supported_smartctl_invocations() {
+        assert!(matches!(
+            smart_args_to_helper_op(&vecs(&["--scan"])),
+            Some(HelperOp::SmartScan { open: false })
+        ));
+        assert!(matches!(
+            smart_args_to_helper_op(&vecs(&["--scan-open"])),
+            Some(HelperOp::SmartScan { open: true })
+        ));
+        assert!(matches!(
+            smart_args_to_helper_op(&vecs(&["-d", "nvme", "-t", "short", "/dev/nvme0"])),
+            Some(HelperOp::SmartSelfTest { ref device, ref device_type, ref mode })
+            if device == "/dev/nvme0" && device_type.as_deref() == Some("nvme") && mode == "short"
+        ));
+        assert!(matches!(
+            smart_args_to_helper_op(&vecs(&["-X", "/dev/sda"])),
+            Some(HelperOp::SmartSelfTest { ref mode, .. }) if mode == "abort"
+        ));
+        assert!(matches!(
+            smart_args_to_helper_op(&vecs(&["-d", "sat", "-s", "apm,128", "/dev/sda"])),
+            Some(HelperOp::SmartApm { ref device, ref device_type, level: 128 })
+            if device == "/dev/sda" && device_type.as_deref() == Some("sat")
+        ));
+        assert!(matches!(
+            smart_args_to_helper_op(&vecs(&["-a", "/dev/sda"])),
+            Some(HelperOp::SmartQuery { ref mode, .. }) if mode == "all"
+        ));
+        assert!(matches!(
+            smart_args_to_helper_op(&vecs(&["-i", "-H", "-A", "/dev/sda"])),
+            Some(HelperOp::SmartQuery { ref mode, .. }) if mode == "health"
+        ));
+        assert!(smart_args_to_helper_op(&vecs(&["-a", "/etc/passwd"])).is_none());
     }
 }

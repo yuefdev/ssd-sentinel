@@ -134,10 +134,47 @@ fn next_offset(
 }
 
 struct UringSlot {
-    buf: AlignedBuf,
+    buf: Option<AlignedBuf>,
     in_flight: bool,
     is_write: bool,
     started: Instant,
+}
+
+fn drain_in_flight(ring: &mut IoUring, slots: &mut [UringSlot], in_flight_count: &mut usize) {
+    while *in_flight_count > 0 {
+        for cqe in ring.completion() {
+            let idx = cqe.user_data() as usize;
+            if idx < slots.len() && slots[idx].in_flight {
+                slots[idx].in_flight = false;
+                *in_flight_count -= 1;
+            }
+        }
+        if *in_flight_count == 0 {
+            break;
+        }
+        match ring.submit_and_wait(1) {
+            Ok(_) => {}
+            Err(e) if e.raw_os_error() == Some(libc::EINTR) => continue,
+            Err(_) => {
+                for cqe in ring.completion() {
+                    let idx = cqe.user_data() as usize;
+                    if idx < slots.len() && slots[idx].in_flight {
+                        slots[idx].in_flight = false;
+                        *in_flight_count -= 1;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    // Keep any buffers still in flight alive if submit_and_wait aborted early.
+    for slot in slots.iter_mut() {
+        if slot.in_flight {
+            if let Some(buf) = slot.buf.take() {
+                std::mem::forget(buf);
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -165,7 +202,11 @@ fn run_worker_uring(
     let mut slots = Vec::with_capacity(queue);
     for i in 0..queue {
         slots.push(UringSlot {
-            buf: AlignedBuf::new(block_bytes, !zero_data, (worker_id * 1024 + i) as u64 + 1)?,
+            buf: Some(AlignedBuf::new(
+                block_bytes,
+                !zero_data,
+                (worker_id * 1024 + i) as u64 + 1,
+            )?),
             in_flight: false,
             is_write: false,
             started: Instant::now(),
@@ -178,17 +219,7 @@ fn run_worker_uring(
 
     loop {
         if cancel.load(Ordering::Relaxed) {
-            // Drain any pending CQEs before returning so buffers outlive kernel references.
-            while in_flight_count > 0 {
-                let _ = ring.submit_and_wait(1);
-                for cqe in ring.completion() {
-                    let idx = cqe.user_data() as usize;
-                    if idx < slots.len() && slots[idx].in_flight {
-                        slots[idx].in_flight = false;
-                        in_flight_count -= 1;
-                    }
-                }
-            }
+            drain_in_flight(&mut ring, &mut slots, &mut in_flight_count);
             return Err(process::CANCELLED.into());
         }
 
@@ -199,6 +230,9 @@ fn run_worker_uring(
                 if slot.in_flight {
                     continue;
                 }
+                let Some(buf_ref) = slot.buf.as_mut() else {
+                    continue;
+                };
                 let is_write = match direction {
                     "write" => true,
                     "mix" => op_seq.is_multiple_of(3),
@@ -207,11 +241,11 @@ fn run_worker_uring(
                 op_seq += 1;
                 let offset = next_offset(&mut rng, &mut seq_cursor, random, b64, max_slots);
                 let sqe = if is_write {
-                    opcode::Write::new(types::Fd(fd), slot.buf.as_ptr(), block_bytes as u32)
+                    opcode::Write::new(types::Fd(fd), buf_ref.as_ptr(), block_bytes as u32)
                         .offset(offset)
                         .build()
                 } else {
-                    opcode::Read::new(types::Fd(fd), slot.buf.as_mut_ptr(), block_bytes as u32)
+                    opcode::Read::new(types::Fd(fd), buf_ref.as_mut_ptr(), block_bytes as u32)
                         .offset(offset)
                         .build()
                 }
@@ -237,16 +271,7 @@ fn run_worker_uring(
             if e.raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
-            while in_flight_count > 0 {
-                let _ = ring.submit_and_wait(1);
-                for cqe in ring.completion() {
-                    let idx = cqe.user_data() as usize;
-                    if idx < slots.len() && slots[idx].in_flight {
-                        slots[idx].in_flight = false;
-                        in_flight_count -= 1;
-                    }
-                }
-            }
+            drain_in_flight(&mut ring, &mut slots, &mut in_flight_count);
             return Err(format!("io_uring submit_and_wait hatası: {e}"));
         }
 
@@ -261,8 +286,16 @@ fn run_worker_uring(
             in_flight_count -= 1;
             let res = cqe.result();
             if res < 0 {
-                io_err = Some(-res);
-                break;
+                if io_err.is_none() {
+                    io_err = Some(-res);
+                }
+                continue;
+            }
+            if res == 0 {
+                if io_err.is_none() {
+                    io_err = Some(libc::EIO);
+                }
+                continue;
             }
             let n = res as u128;
             let lat_ns = slot.started.elapsed().as_nanos();
@@ -276,17 +309,7 @@ fn run_worker_uring(
             }
         }
         if let Some(os_err) = io_err {
-            // Drain remaining in-flight operations before dropping buffers
-            while in_flight_count > 0 {
-                let _ = ring.submit_and_wait(1);
-                for rem in ring.completion() {
-                    let ri = rem.user_data() as usize;
-                    if ri < slots.len() && slots[ri].in_flight {
-                        slots[ri].in_flight = false;
-                        in_flight_count -= 1;
-                    }
-                }
-            }
+            drain_in_flight(&mut ring, &mut slots, &mut in_flight_count);
             return Err(format!(
                 "io_uring I/O hatası: {}",
                 std::io::Error::from_raw_os_error(os_err)
@@ -361,6 +384,9 @@ fn run_worker_posix(
                 continue;
             }
             return Err(format!("Doğrudan I/O hatası: {err}"));
+        }
+        if rc == 0 {
+            return Err("Unexpected EOF during direct I/O benchmark.".into());
         }
         let lat_ns = t0.elapsed().as_nanos();
         stats.latency_ns_sum += lat_ns;
@@ -454,6 +480,12 @@ pub fn run(
         return Err("Geçersiz benchmark yönü.".into());
     }
     let block_bytes = (row.block_kib as usize).saturating_mul(1024).max(4096);
+    if file_size < block_bytes as u64 {
+        return Err("Benchmark file is smaller than the configured block size.".into());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(process::CANCELLED.into());
+    }
     let workers = (row.threads as usize).clamp(1, 16);
     let queue = (row.queue as usize).clamp(1, 128);
     let started = Instant::now();

@@ -9,7 +9,7 @@ use ssd_sentinel_core::{
     linux_priv::{self, HelperOp},
     model,
     optimize::OptimizeRequest,
-    platform_linux,
+    platform_linux, process,
     recovery::{self, linux_rec},
     tiering,
 };
@@ -25,15 +25,21 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 fn linux_mountinfo_diskstats_and_sysfs_fallback_parsers_preserve_invariants() {
     let mount_sample = "\
 22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
-35 22 259:3 / /mnt/My\\040Archive rw,nosuid - btrfs /dev/sda1 rw,compress=zstd
+35 22 259:3 / /mnt/Ömer\\040Arşivi rw,nosuid - btrfs /dev/sda1 rw,compress=zstd
+36 22 259:4 / /mnt/\\303\\226mer rw,nosuid - ext4 /dev/sdb1 rw
 40 22 0:25 / /proc rw,nosuid,nodev,noexec - proc proc rw";
     let mounts = platform_linux::parse_mountinfo_str(mount_sample);
-    assert_eq!(mounts.len(), 3);
+    assert_eq!(mounts.len(), 4);
     assert_eq!(mounts[0].mount_point, "/");
     assert_eq!(mounts[0].fstype, "ext4");
     assert_eq!(mounts[0].source, "/dev/nvme0n1p2");
-    assert_eq!(mounts[1].mount_point, "/mnt/My Archive");
+    assert_eq!(mounts[1].mount_point, "/mnt/Ömer Arşivi");
     assert_eq!(mounts[1].fstype, "btrfs");
+    assert_eq!(mounts[2].mount_point, "/mnt/Ömer");
+    assert_eq!(
+        platform_linux::unescape_udev_label("Yedek\\x20Ar\\xc5\\x9fivi"),
+        "Yedek Arşivi"
+    );
 
     let stat_sample = "\
  259       0 nvme0n1 1234 50 987654 310 567 10 432100 180 2 490 0
@@ -46,8 +52,15 @@ fn linux_mountinfo_diskstats_and_sysfs_fallback_parsers_preserve_invariants() {
     assert_eq!(stats[1].name, "sda");
     assert_eq!(stats[1].sectors_written, 8000);
 
+    assert_eq!(platform_linux::parse_pcie_gen("2.5 GT/s PCIe"), Some(1));
+    assert_eq!(platform_linux::parse_pcie_gen("5 GT/s"), Some(2));
+    assert_eq!(platform_linux::parse_pcie_gen("5.0"), Some(2));
+    assert_eq!(platform_linux::parse_pcie_gen("8.0 GT/s PCIe"), Some(3));
     assert_eq!(platform_linux::parse_pcie_gen("16.0 GT/s PCIe"), Some(4));
     assert_eq!(platform_linux::parse_pcie_gen("32.0 GT/s PCIe"), Some(5));
+    assert_eq!(platform_linux::parse_pcie_gen("64.0 GT/s PCIe"), Some(6));
+    assert_eq!(platform_linux::parse_pcie_gen("25.0 GT/s PCIe"), None);
+    assert_eq!(platform_linux::parse_pcie_gen("Unknown"), None);
     let (cur_sched, avail) = platform_linux::parse_scheduler_str("[none] mq-deadline kyber bfq");
     assert_eq!(cur_sched.as_deref(), Some("none"));
     assert_eq!(avail, vec!["none", "mq-deadline", "kyber", "bfq"]);
@@ -114,6 +127,39 @@ fn io_linux_runs_sequential_and_random_bench_in_tempdir() {
     )
     .expect("io_linux random read");
     assert!(r_res["iops"].as_f64().unwrap_or(0.0) > 0.0);
+}
+
+#[test]
+fn io_linux_rejects_invalid_direction_undersized_file_and_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let bench_file = dir.path().join("small.dat");
+    fs::write(&bench_file, vec![0u8; 2048]).unwrap();
+    let row = Row {
+        id: "seq".into(),
+        name: "Seq 64K".into(),
+        block_kib: 64,
+        queue: 1,
+        threads: 1,
+        random: false,
+    };
+
+    let cancel = AtomicBool::new(false);
+    assert!(io_linux::run(&bench_file, 2048, &row, "bogus", 1, false, &cancel).is_err());
+    assert!(io_linux::run(&bench_file, 0, &row, "read", 1, false, &cancel).is_err());
+    assert!(io_linux::run(&bench_file, 2048, &row, "read", 1, false, &cancel).is_err());
+
+    let pre_cancelled = AtomicBool::new(true);
+    let err = io_linux::run(
+        &bench_file,
+        64 * 1024,
+        &row,
+        "read",
+        1,
+        false,
+        &pre_cancelled,
+    )
+    .unwrap_err();
+    assert_eq!(err, process::CANCELLED);
 }
 
 #[test]
@@ -320,6 +366,45 @@ fn xdg_autostart_creates_and_rolls_back_desktop_entry_in_isolated_config_home() 
 fn polkit_helper_allowlist_rejects_traversal_passwd_and_invalid_inputs() {
     assert!(!linux_priv::is_valid_block_dev_path("/etc/passwd"));
     assert!(!linux_priv::is_valid_block_dev_path("/dev/../etc/shadow"));
+    assert!(!linux_priv::is_valid_block_dev_path("/dev/./sda"));
+    assert!(!linux_priv::is_valid_block_dev_path("/dev//sda"));
+    for unsafe_dev in [
+        "/dev/mem",
+        "/dev/kmem",
+        "/dev/port",
+        "/dev/null",
+        "/dev/shm/evil",
+        "/dev/tty0",
+        "/dev/fd/0",
+    ] {
+        assert!(
+            !linux_priv::is_valid_block_dev_path(unsafe_dev),
+            "unsafe device should be rejected: {unsafe_dev}"
+        );
+        assert!(linux_priv::execute_op_local(HelperOp::RawDeviceRead {
+            device: unsafe_dev.into(),
+            offset: 0,
+            len: 512,
+            direct: false,
+            include_data: false,
+        })
+        .is_err());
+    }
+    for ok_dev in [
+        "/dev/nvme0n1",
+        "/dev/nvme0",
+        "/dev/sda",
+        "/dev/disk/by-id/nvme-test_123",
+    ] {
+        assert!(
+            linux_priv::is_valid_block_dev_path(ok_dev),
+            "valid device path should be allowed: {ok_dev}"
+        );
+    }
+    let hex = linux_priv::encode_hex(b"Sentinel\x00\xff");
+    assert_eq!(linux_priv::decode_hex(&hex).unwrap(), b"Sentinel\x00\xff");
+    assert!(linux_priv::decode_hex("abc").is_err());
+    assert!(linux_priv::decode_hex("zz").is_err());
     assert!(linux_priv::validate_writable_sysfs_path("/etc/shadow").is_err());
     assert!(linux_priv::validate_writable_sysfs_path("/sys/block/../kernel/panic").is_err());
 
