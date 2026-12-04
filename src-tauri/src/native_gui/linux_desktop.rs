@@ -242,30 +242,47 @@ fn is_allowed_update_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
     };
-    let host = rest
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    ALLOWED_UPDATE_HOSTS.contains(&host.as_str())
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return false;
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((h, port_str)) => {
+            if port_str.is_empty()
+                || !port_str.bytes().all(|b| b.is_ascii_digit())
+                || !matches!(port_str.parse::<u16>(), Ok(p) if p >= 1)
+            {
+                return false;
+            }
+            h
+        }
+        None => authority,
+    };
+    ALLOWED_UPDATE_HOSTS.contains(&host.to_ascii_lowercase().as_str())
+}
+
+fn parse_semver_parts(s: &str) -> (Vec<u64>, Option<&str>) {
+    let trimmed = s.trim().trim_start_matches(['v', 'V']);
+    let no_build = trimmed.split('+').next().unwrap_or("0");
+    let (core, pre) = match no_build.split_once('-') {
+        Some((c, p)) => (c, (!p.is_empty()).then_some(p)),
+        None => (no_build, None),
+    };
+    let nums = core
+        .split('.')
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect();
+    (nums, pre)
 }
 
 fn version_gt(a: &str, b: &str) -> bool {
-    let parse = |s: &str| -> Vec<u64> {
-        s.trim()
-            .trim_start_matches(['v', 'V'])
-            .split(['-', '+'])
-            .next()
-            .unwrap_or("0")
-            .split('.')
-            .filter_map(|p| p.parse::<u64>().ok())
-            .collect()
-    };
-    let va = parse(a);
-    let vb = parse(b);
+    let (va, pre_a) = parse_semver_parts(a);
+    let (vb, pre_b) = parse_semver_parts(b);
     let max_len = va.len().max(vb.len());
     for i in 0..max_len {
         let x = *va.get(i).unwrap_or(&0);
@@ -274,7 +291,54 @@ fn version_gt(a: &str, b: &str) -> bool {
             return x > y;
         }
     }
-    false
+    match (pre_a, pre_b) {
+        (None, Some(_)) => true,
+        (Some(_), None) | (None, None) => false,
+        (Some(pa), Some(pb)) => pa > pb,
+    }
+}
+
+fn is_linux_asset_name(lower: &str) -> bool {
+    lower.contains("ssd-sentinel")
+        && (lower.ends_with(".appimage")
+            || lower.ends_with(".deb")
+            || lower.ends_with(".rpm")
+            || (lower.contains("linux") && lower.ends_with(".tar.gz")))
+}
+
+fn asset_matches_arch(lower: &str, target_arch: &str) -> bool {
+    let want: &[&str] = match target_arch {
+        "x86_64" => &["x86_64", "amd64", "x64"],
+        "aarch64" => &["aarch64", "arm64"],
+        other => return lower.contains(other),
+    };
+    want.iter().any(|tok| lower.contains(tok))
+}
+
+fn asset_has_other_arch(lower: &str, target_arch: &str) -> bool {
+    const KNOWN_ARCHES: &[&str] = &["x86_64", "amd64", "x64", "aarch64", "arm64"];
+    KNOWN_ARCHES.iter().any(|tok| lower.contains(tok)) && !asset_matches_arch(lower, target_arch)
+}
+
+fn select_linux_release_asset<'a>(assets: &'a [Value], target_arch: &str) -> Option<&'a Value> {
+    let linux_assets: Vec<&Value> = assets
+        .iter()
+        .filter(|a| is_linux_asset_name(&a["name"].as_str().unwrap_or("").to_ascii_lowercase()))
+        .collect();
+    if let Some(arch_match) = linux_assets.iter().copied().find(|a| {
+        asset_matches_arch(
+            &a["name"].as_str().unwrap_or("").to_ascii_lowercase(),
+            target_arch,
+        )
+    }) {
+        return Some(arch_match);
+    }
+    linux_assets.into_iter().find(|a| {
+        !asset_has_other_arch(
+            &a["name"].as_str().unwrap_or("").to_ascii_lowercase(),
+            target_arch,
+        )
+    })
 }
 
 pub fn check_github_updates(current_version: &str, en: bool) -> Result<Value, String> {
@@ -306,16 +370,9 @@ pub fn check_github_updates(current_version: &str, en: bool) -> Result<Value, St
         .as_str()
         .filter(|u| is_allowed_update_url(u))
         .unwrap_or("https://github.com/yuefdev/ssd-sentinel/releases/latest");
-    let asset = body["assets"].as_array().and_then(|arr| {
-        arr.iter().find(|a| {
-            let n = a["name"].as_str().unwrap_or("").to_ascii_lowercase();
-            n.contains("ssd-sentinel")
-                && (n.ends_with(".appimage")
-                    || n.ends_with(".deb")
-                    || n.ends_with(".rpm")
-                    || (n.contains("linux") && n.ends_with(".tar.gz")))
-        })
-    });
+    let asset = body["assets"]
+        .as_array()
+        .and_then(|arr| select_linux_release_asset(arr, std::env::consts::ARCH));
     Ok(json!({
         "current": current_version,
         "latest": latest,
@@ -329,6 +386,10 @@ pub fn check_github_updates(current_version: &str, en: bool) -> Result<Value, St
 
 #[allow(dead_code)]
 pub fn verify_downloaded_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
+    let expected = expected_hex.trim();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid expected SHA-256 hex digest.".into());
+    }
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -344,10 +405,8 @@ pub fn verify_downloaded_sha256(path: &Path, expected_hex: &str) -> Result<(), S
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    if !got.eq_ignore_ascii_case(expected_hex.trim()) {
-        return Err(format!(
-            "SHA-256 mismatch: expected {expected_hex}, got {got}"
-        ));
+    if !got.eq_ignore_ascii_case(expected) {
+        return Err(format!("SHA-256 mismatch: expected {expected}, got {got}"));
     }
     Ok(())
 }
@@ -391,4 +450,93 @@ pub fn download_verified_asset(
         }
     }
     std::fs::rename(&tmp, dest).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn allowed_update_url_blocks_userinfo_and_non_allowlisted_hosts() {
+        assert!(is_allowed_update_url(
+            "https://github.com/yuefdev/ssd-sentinel/releases/latest"
+        ));
+        assert!(is_allowed_update_url(
+            "https://objects.githubusercontent.com:443/release.tar.gz"
+        ));
+        assert!(!is_allowed_update_url(
+            "http://github.com/yuefdev/ssd-sentinel"
+        ));
+        assert!(!is_allowed_update_url(
+            "https://github.com:443@evil.com/payload"
+        ));
+        assert!(!is_allowed_update_url("https://user@github.com/payload"));
+        assert!(!is_allowed_update_url(
+            "https://github.com.evil.com/payload"
+        ));
+        assert!(!is_allowed_update_url(
+            "https://github.com\\@evil.com/payload"
+        ));
+        assert!(!is_allowed_update_url(
+            "https://github.com@evil.com/payload"
+        ));
+        assert!(!is_allowed_update_url("https://github.com:0/payload"));
+        assert!(!is_allowed_update_url("https://github.com:abc/payload"));
+    }
+
+    #[test]
+    fn version_gt_handles_prereleases_and_build_metadata() {
+        assert!(version_gt("1.12.0", "1.11.0"));
+        assert!(version_gt("1.12.0", "1.12.0-rc.1"));
+        assert!(!version_gt("1.12.0-rc.1", "1.12.0"));
+        assert!(version_gt("1.12.0-rc.2", "1.12.0-rc.1"));
+        assert!(!version_gt("v1.12.0+build5", "1.12.0"));
+        assert!(!version_gt("1.12.0", "1.12.0"));
+    }
+
+    #[test]
+    fn select_linux_release_asset_prefers_matching_host_architecture() {
+        let assets = vec![
+            json!({"name": "SSD-Sentinel-1.12.0-win-x64.zip"}),
+            json!({"name": "ssd-sentinel_1.12.0_arm64.deb"}),
+            json!({"name": "ssd-sentinel_1.12.0_amd64.deb"}),
+        ];
+        assert_eq!(
+            select_linux_release_asset(&assets, "aarch64").and_then(|v| v["name"].as_str()),
+            Some("ssd-sentinel_1.12.0_arm64.deb")
+        );
+        assert_eq!(
+            select_linux_release_asset(&assets, "x86_64").and_then(|v| v["name"].as_str()),
+            Some("ssd-sentinel_1.12.0_amd64.deb")
+        );
+
+        let generic = vec![json!({"name": "ssd-sentinel-1.12.0-linux.tar.gz"})];
+        assert_eq!(
+            select_linux_release_asset(&generic, "x86_64").and_then(|v| v["name"].as_str()),
+            Some("ssd-sentinel-1.12.0-linux.tar.gz")
+        );
+
+        let wrong_arch_only = vec![json!({"name": "ssd-sentinel_1.12.0_arm64.deb"})];
+        assert!(select_linux_release_asset(&wrong_arch_only, "x86_64").is_none());
+    }
+
+    #[test]
+    fn verify_downloaded_sha256_validates_format_and_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("pkg.bin");
+        let payload = b"ssd-sentinel-release-check";
+        let mut f = File::create(&file_path).unwrap();
+        f.write_all(payload).unwrap();
+        f.sync_all().unwrap();
+
+        let digest: String = Sha256::digest(payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert!(verify_downloaded_sha256(&file_path, &digest).is_ok());
+        assert!(verify_downloaded_sha256(&file_path, &digest.to_ascii_uppercase()).is_ok());
+        assert!(verify_downloaded_sha256(&file_path, &"0".repeat(64)).is_err());
+        assert!(verify_downloaded_sha256(&file_path, "not-a-valid-sha256").is_err());
+    }
 }
