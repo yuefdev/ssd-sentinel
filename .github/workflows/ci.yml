@@ -95,6 +95,9 @@ jobs:
           if ($checkParsed.exit_code -ne 1 -or $checkParsed.status -cne "warning" -or -not $checkParsed.drives -or $checkParsed.drives.Count -le 0) {
             throw "Unexpected check JSON payload"
           }
+          Write-Host "ssd-sentinel-cli Windows smoke passed (status disks=$($statusParsed.disks.Count), check exit=$($checkParsed.exit_code))"
+          $global:LASTEXITCODE = 0
+          exit 0
 
       - name: Export synthetic Rust fixture & run Playwright UI smoke
         run: |
