@@ -1,10 +1,32 @@
-# SSD Sentinel v1.9.0 Verification Report
+# SSD Sentinel Verification Report
 
-All checks below were executed on **Windows (x64)** against the final `v1.9.0` release commit (`yuefdev/ssd-sentinel`).
+Verification runs across both **Windows (`x64`)** and **Linux (`x86_64`)** on every PR in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 
 ---
 
-## 1. Automated Verification Summary
+## 1. Current Cross-Platform Verification (`v1.12.0+`)
+
+| Suite | Platform | Command | Coverage |
+|---|---|---|---|
+| i18n Bilingual Guard | Win + Linux | `npm run check:i18n` | TypeScript AST `L(tr, en)` checks, `index.html`, recursive `src-tauri/src/**/*.rs` literal checks, `i18n_backend_data.ts` freshness (`960` pairs) |
+| Frontend Unit Tests | Win + Linux | `npm test` | `33` TypeScript unit tests across UI helpers, localization, safety gates |
+| Frontend Production Build | Win + Linux | `npm run build` | `tsc --noEmit && vite build` |
+| Static Site & JSON-LD Validation | Linux / CI | `node tools/build_site.mjs` | Validates all `11` HTML pages, relative links, `robots.txt`, `sitemap.xml`, and JSON-LD blocks |
+| Rust Formatting & Lints | Win + Linux | `cargo fmt --check` & `cargo clippy --all-targets -- -D warnings` | Zero formatting drift or Clippy warnings across `core`, `desktop` (Win), `native-gui` (Linux), and `ssd-sentinel-cli` |
+| Rust Core + Integration Tests | Win + Linux | `cargo test --no-default-features --no-fail-fast` | Core `lib` (incl. `cli::tests` for `check` & `EphemeralWriteUnlock`), `linux_port_integration`, `model_store`, `ntfs_safety_integration`, `platform_jobs` |
+| Linux Native GUI Tests | Linux | `cargo test --no-default-features --features native-gui --no-fail-fast` | Core + integration + `native_gui` contract unit tests (`surface`, `recovery`, `optimize`, `smart`) |
+| Zero Forbidden C Links (`ldd`) | Linux | `ldd src-tauri/target/release/ssd-sentinel` | Asserts zero `webkit`, `gtk`, `adwaita`, `qt`, `ssl`, `dbus`, or `ayatana` dynamic links |
+| Headless CLI Smoke Replay | Linux + Win | `ssd-sentinel-cli status` / `check` / `bench` (without `--confirm`) | Replay `--json`, monitoring exit codes, and Safety Lock S1 (`bench` exits `2`) |
+| Real NTFS VHDX Integration | Windows CI | `pwsh -NoProfile -File tools/vhdx_integration_test.ps1` | Cross-volume `FSCTL_SET_REPARSE_POINT` junctions, 10 GiB reserve guard, mid-copy fault cancel, SHA-256 rollback |
+| Packaging & Manifest Checks | Linux / CI | `bash -n packaging/linux/*.sh PKGBUILD PKGBUILD-bin` & `./packaging/linux/build-deb.sh` | `.deb` build, Scoop JSON validation, Linux packaging script syntax |
+
+---
+
+## 2. Historical Archive: `v1.9.0` Windows Release Verification
+
+All checks below were executed on **Windows (x64)** against the `v1.9.0` baseline release commit (`yuefdev/ssd-sentinel`).
+
+### Automated Verification Summary (`v1.9.0`)
 
 | Suite | Command | Result |
 |---|---|---|
@@ -21,7 +43,7 @@ All checks below were executed on **Windows (x64)** against the final `v1.9.0` r
 
 ---
 
-## 2. Live Hardware Behavior Notes (Read-Only Probe)
+### Live Hardware Behavior Notes (Read-Only Probe, `v1.9.0`)
 
 Testing the un-elevated (`admin=false`) `v1.9.0` binary against real physical storage confirmed per-disk SMART fault isolation:
 
@@ -32,7 +54,7 @@ Testing the un-elevated (`admin=false`) `v1.9.0` binary against real physical st
 
 ---
 
-## 3. Local Build Artifacts & SHA-256 Checksums
+### Local Build Artifacts & SHA-256 Checksums (`v1.9.0`)
 
 Built locally for `yuefdev/ssd-sentinel` (`v1.9.0`):
 

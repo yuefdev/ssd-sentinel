@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SSD Sentinel CLI — Headless SMART Health Check, JSON Telemetry &amp; Direct-I/O Benchmark</title>
+  <meta name="description" content="Use ssd-sentinel-cli and ssd-sentinel --cli for headless SMART health checks, Nagios/systemd exit codes (0/1/2/3), /proc/diskstats performance, redacted reports, and io_uring/IOCP benchmarks on Windows and Linux." />
+  <link rel="canonical" href="https://yuefdev.github.io/ssd-sentinel/cli/" />
+  <meta property="og:type" content="article" />
+  <meta property="og:title" content="SSD Sentinel CLI — Headless Disk Health Check &amp; JSON Telemetry" />
+  <meta property="og:description" content="Scriptable Windows &amp; Linux CLI for SMART health gates, live disk I/O stats, dev cache discovery, and redacted HTML/JSON diagnostic reports." />
+  <meta property="og:url" content="https://yuefdev.github.io/ssd-sentinel/cli/" />
+  <meta property="og:image" content="https://yuefdev.github.io/ssd-sentinel/assets/screenshots/overview-dark-en.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" href="../favicon.ico" />
+  <link rel="stylesheet" href="../styles.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "Home", "item": "https://yuefdev.github.io/ssd-sentinel/" },
+          { "@type": "ListItem", "position": 2, "name": "CLI", "item": "https://yuefdev.github.io/ssd-sentinel/cli/" }
+        ]
+      },
+      {
+        "@type": "Article",
+        "headline": "SSD Sentinel CLI: Headless SMART Checks, JSON Telemetry & Automation",
+        "datePublished": "2026-12-06",
+        "dateModified": "2026-12-06",
+        "author": { "@type": "Person", "name": "yuefdev" },
+        "mainEntityOfPage": "https://yuefdev.github.io/ssd-sentinel/cli/"
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Which executable should I run on Windows vs Linux?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "On Windows, use ssd-sentinel-cli.exe (console subsystem) for clean PowerShell/CMD terminal output, piping, and exit codes. On Linux, either ssd-sentinel-cli or ssd-sentinel --cli works identically from any shell."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What exit codes does the check subcommand return?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "check returns standard monitoring exit codes: 0 for OK, 1 for WARNING (temperature >= warn threshold, incomplete SMART read, or health below minimum), 2 for CRITICAL (stale telemetry, critical SMART failure, or temperature >= crit threshold), and 3 for ERROR/UNKNOWN."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="../">
+        <img src="../assets/sentinel.svg" alt="SSD Sentinel logo" width="30" height="30" />
+        <span>SSD Sentinel</span>
+      </a>
+      <nav id="site-nav" class="nav-links" aria-label="Primary navigation">
+        <a href="../">Home</a>
+        <a href="../linux/">Linux</a>
+        <a href="./" aria-current="page">CLI</a>
+        <a href="../crystaldiskinfo-alternative/">vs CrystalDiskInfo</a>
+        <a href="../hard-disk-sentinel-alternative/">vs Hard Disk Sentinel</a>
+        <a href="../ssd-health-check/">Health Check</a>
+        <a href="../nvme-lifespan/">NVMe Lifespan</a>
+        <a href="../benchmark/">Benchmark</a>
+        <a href="../faq/">FAQ</a>
+      </nav>
+      <div class="header-actions">
+        <button id="theme-toggle" class="icon-btn btn-sm" type="button">Light Theme</button>
+        <button id="nav-toggle" class="icon-btn btn-sm nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="prose-container">
+    <nav class="breadcrumb" aria-label="Breadcrumb">
+      <a href="../">Home</a> <span>/</span> <span>CLI</span>
+    </nav>
+
+    <div class="pill-row">
+      <span class="pill pill-ok">Headless &amp; Scriptable</span>
+      <span class="pill pill-accent">Windows + Linux</span>
+    </div>
+
+    <h1>SSD Sentinel CLI — Monitoring Gates, JSON Telemetry &amp; Diagnostics</h1>
+
+    <div class="answer-box">
+      <p><strong>Direct Answer:</strong> Use <code>ssd-sentinel-cli</code> (Windows console binary) or <code>ssd-sentinel --cli</code> (Linux single binary) to inspect drive health, run Nagios/systemd threshold gates (<code>check</code>), capture live I/O performance (<code>perf</code>), scan developer caches (<code>dev</code>), export redacted reports (<code>report --redact</code>), or run confirmed Direct-I/O benchmarks (<code>bench --confirm</code>) without opening a GUI window.</p>
+    </div>
+
+    <section>
+      <h2>Quickstart Commands</h2>
+      <div class="code-block">
+        <button class="copy-btn" type="button" data-copy="cli-examples">Copy</button>
+        <pre><code id="cli-examples"># 1. Check all drives with monitoring-standard exit codes (0=OK, 1=WARN, 2=CRIT, 3=ERR)
+ssd-sentinel-cli check --warn-temp 55 --crit-temp 65 --min-health 50 --json
+
+# 2. Replay synthetic fixtures safely with zero physical disk I/O
+ssd-sentinel-cli status --snapshot-dir ./src-tauri/tests/fixtures --json
+
+# 3. Inspect full SMART attribute table for a drive
+ssd-sentinel-cli smart /dev/nvme0n1
+
+# 4. Live throughput &amp; queue depth snapshot
+ssd-sentinel-cli perf --json
+
+# 5. Redacted HTML or JSON report export
+ssd-sentinel-cli report ./sentinel-report.html --redact
+
+# 6. Direct-I/O benchmark (requires explicit --confirm per Safety Invariant S1)
+ssd-sentinel-cli bench /tmp --size-mib 256 --confirm</code></pre>
+      </div>
+    </section>
+
+    <section>
+      <h2>Subcommand Matrix</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Subcommand</th>
+              <th>Purpose</th>
+              <th>Disk Write Policy</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>status [--json]</code></td>
+              <td>Lists drives, health %, temperatures, and partial warnings</td>
+              <td>Strictly read-only</td>
+            </tr>
+            <tr>
+              <td><code>check [--warn-temp C] [--crit-temp C] [--min-health PCT] [--json]</code></td>
+              <td>Threshold gate returning exit code <code>0</code>, <code>1</code>, <code>2</code>, or <code>3</code></td>
+              <td>Strictly read-only</td>
+            </tr>
+            <tr>
+              <td><code>perf [--json]</code></td>
+              <td>Reads live MB/s, IOPS, and queue depth</td>
+              <td>Strictly read-only</td>
+            </tr>
+            <tr>
+              <td><code>smart &lt;DISK_ID&gt; [--json]</code></td>
+              <td>Prints full ATA/NVMe SMART attribute table</td>
+              <td>Strictly read-only</td>
+            </tr>
+            <tr>
+              <td><code>dev [PATH] [--json]</code></td>
+              <td>Detects rebuildable build/package caches (<code>.git</code>/<code>.env</code> untouched)</td>
+              <td>Strictly read-only</td>
+            </tr>
+            <tr>
+              <td><code>tier &lt;DISK_ID&gt; &lt;MOUNT&gt; [--json]</code></td>
+              <td>Scores cold/hot tiering candidates across volumes</td>
+              <td>Strictly read-only</td>
+            </tr>
+            <tr>
+              <td><code>report &lt;OUT_PATH&gt; [--redact] [--json]</code></td>
+              <td>Exports redacted HTML or JSON diagnostic report</td>
+              <td>Writes only user-specified report file</td>
+            </tr>
+            <tr>
+              <td><code>bench &lt;MOUNT&gt; [--size-mib N] --confirm</code></td>
+              <td>Runs Direct-I/O benchmark with ephemeral unlock (leaves <code>preferences.json</code> intact)</td>
+              <td>Bounded temp payload (<code>--confirm</code> required)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/yuefdev/ssd-sentinel/blob/main/docs/CLI.md">Full CLI Reference (docs/CLI.md)</a>
+        <a class="btn" href="../linux/">Explore Linux Port</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-bottom">
+        <span><a href="../">SSD Sentinel</a> · MIT License · Zero Telemetry</span>
+        <span><a href="https://github.com/yuefdev/ssd-sentinel">GitHub</a> · <a href="../linux/">Linux</a> · <a href="../faq/">FAQ</a> · <a href="../llms.txt">llms.txt</a></span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../site.js" defer></script>
+</body>
+</html>

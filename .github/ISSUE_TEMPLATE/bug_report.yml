@@ -18,8 +18,8 @@ body:
   - type: input
     id: os
     attributes:
-      label: Windows Version & Privilege Level
-      placeholder: "e.g. Windows 11 24H2 x64 (Standard User / Administrator)"
+      label: OS Version, Desktop & Privilege Level
+      placeholder: "e.g. Windows 11 24H2 x64 (Admin) / Arch Linux Wayland (Polkit)"
     validations:
       required: true
   - type: input

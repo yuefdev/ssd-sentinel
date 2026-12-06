@@ -2,19 +2,41 @@
 
 All notable changes to **SSD Sentinel** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Dedicated Console CLI Binary (`ssd-sentinel-cli`):** Shipped a companion console-subsystem binary (`src-tauri/src/bin/ssd_sentinel_cli.rs`) with clean PowerShell/CMD stdout, pipe redirection, and exit codes alongside `--cli check [--warn-temp] [--crit-temp] [--min-health] [--json]` (`0=OK`, `1=WARNING`, `2=CRITICAL`, `3=ERROR`) and `systemd --user` timer templates (`packaging/linux/ssd-sentinel-check.{service,timer}`).
+- **Cross-Platform Storefront, Docs & Packaging Manifests:** Added [`ROADMAP.md`](ROADMAP.md), [`docs/CLI.md`](docs/CLI.md), [`docs/HEALTH_SCORING.md`](docs/HEALTH_SCORING.md), updated [`README.md`](README.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/SAFETY_SPEC.md`](docs/SAFETY_SPEC.md), [`docs/VERIFICATION.md`](docs/VERIFICATION.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`SECURITY.md`](SECURITY.md), GitHub Pages `site/linux/` & `site/cli/`, `v1.12.0` WinGet & Scoop manifests (`packaging/winget/yuefdev.SSDSentinel/1.12.0/`, `packaging/scoop/ssd-sentinel.json`), AUR `PKGBUILD` & `PKGBUILD-bin`, and CI release automation hooks.
+
+### Fixed
+- **Linux Hardening, `native_gui` Contract Alignment & CLI Isolation:** Hardened Polkit `S_IFBLK` / TOCTOU checks, UDisks2 SMART units, `/proc/self/mountinfo` UTF-8 decoding, `io_uring` EOF/drain loops, and updater URL validation (`PR #6`); fixed `native_gui` benchmark/surface/recovery/optimize/smart payloads and `tiering.rs` `summary_en`; replaced `--cli bench` `preferences.json` mutation with RAII `EphemeralWriteUnlock`; honored `--data-dir`, `--smartctl`, `--portable`, and bundled Windows `smartctl.exe`; and made `tools/gen_backend_i18n.mjs` scan subdirectories recursively (`960` pairs).
+
 ## [v1.12.0] — 2026-12-03
 
+### Added
+- **Full Linux Port (`eframe`/`egui` + `--cli` + Universal Packaging):**
+  - Pure-Rust native Linux desktop GUI (`src-tauri/src/native_gui/`) using `eframe`/`egui` (`wayland-dlopen`, `x11-dl`, `wayland-csd-adwaita`, `rfd` XDG Desktop Portal pickers, XDG `color-scheme` theme detection) with zero WebKitGTK, GTK, Qt, OpenSSL, or `libdbus` shared-library runtime dependencies (verified via `ldd` in CI).
+  - Pure-Rust `zbus` `StatusNotifierItem` tray integration with **Vanilla GNOME 50 Tray Guard** (`has_status_notifier_watcher`) so closing exits cleanly when no tray host exists.
+  - Zero-root hardware & SMART telemetry via `/sys/block`, `/sys/class/nvme`, `/proc/self/mountinfo`, `/proc/diskstats`, and `org.freedesktop.UDisks2` (`src-tauri/src/linux_udisks.rs`, `platform_linux.rs`).
+  - On-demand Polkit privilege-separated helper (`pkexec ssd-sentinel --privileged-helper` in `src-tauri/src/linux_priv.rs`) with typed stdio JSON-RPC `HelperOp` allowlists for `smartctl`, `FITRIM`, sysfs tuning, `hdparm`, `fstrim.timer`, raw `O_DIRECT` sector reads, `btrfs check --readonly`, and `btrfs filesystem defragment`.
+  - Asynchronous `io_uring` + 4K-aligned `O_DIRECT` benchmark engine (`src-tauri/src/io_linux.rs`) with graceful fallback to `pread`/`pwrite` + `POSIX_FADV_DONTNEED`, plus `FS_IOC_FIEMAP` extent mapping.
+  - Linux recovery & forensics (`src-tauri/src/forensics.rs`, `recovery.rs`): Btrfs (`/.snapshots`, `<mount>/.snapshots`), ZFS (`.zfs/snapshot`), and Timeshift (`/run/timeshift/backup`) snapshot discovery, XDG `.trashinfo` / `.desktop` / Steam / Lutris / Heroic reconstruction, and raw NTFS `$MFT` / carving support.
+  - Headless `--cli` mode (`src-tauri/src/cli.rs`) supporting `status`, `perf`, `smart`, `bench`, `dev`, `tier`, and `report` (`--json`, `--snapshot-dir`, `--redact`, `--confirm`, `--size-mib`).
+  - Automated Linux CI and release packaging (`.deb`, `.rpm`, `.AppImage`, `ssd-sentinel-<ver>-linux-x86_64.tar.gz` with `install-portable.sh`, `SHA256SUMS-linux.txt`, and SLSA build provenance) alongside [`docs/LINUX.md`](docs/LINUX.md).
 - **HDD Quick Open (Windows):** opt in to prepare the supported HDD app you switch to most. Your existing shortcut stays the same. Reads are capped at 16 MiB per pass and usage counts stay local.
 - Open a local folder in a lightweight Shell window or choose local files for a one-off, read-only preparation.
-
 - File recovery results are paginated. Search by name, folder, or extension and keep selections across pages.
 - Screenshots and editable project files sort ahead of caches and build output. Both have their own filters.
+
+### Security
+- Updated `cookie` to `0.18.3` (`RUSTSEC-2026-0594`).
 
 ## [v1.11.0] — 2026-11-28
 
 ### Added
 - **Windows x64 Portable `.zip` Edition:** Shipped `SSD-Sentinel_<version>_x64-portable.zip` (extract anywhere and run `ssd-sentinel.exe`). When `portable.txt` / `portable`, `--portable`, or `SSD_SENTINEL_PORTABLE=1` is present, `desktop::resolve_storage_paths` isolates SQLite (`history.sqlite3`), `preferences.json`, WebView2 (`webview2\`), and downloaded updates (`updates\`) strictly inside `<exe_dir>\data\` with zero `%LOCALAPPDATA%` writes (`tauri.conf.json` defers window creation to `.setup()`). Added Settings **Storage mode** indicator, SHA-256 verified portable `.zip` update flow, `tools/package_portable.ps1` (`npm run desktop:portable`), and CI release packaging + SLSA provenance attestation.
 - **Anti-Regression i18n Guardrails:** Added `npm run check:i18n` (`tools/check_i18n.mjs`) and `npm run gen:i18n` (`tools/gen_backend_i18n.mjs`), `tests/i18n_backend.test.ts`, and a full-DOM Playwright **English purity sweep** across all 8 views (`tools/smoke_tauri.mjs`), wired into CI and Release workflows.
+- **Linux Release Assets (Backported via Release Automation):** Attached `ssd-sentinel_1.11.0_amd64.deb`, `ssd-sentinel-1.11.0-1.x86_64.rpm`, `SSD-Sentinel-1.11.0-x86_64.AppImage`, `ssd-sentinel-1.11.0-linux-x86_64.tar.gz`, and `SHA256SUMS-linux.txt` with SLSA provenance attestation to the `v1.11.0` GitHub Release.
 
 ### Fixed
 - **Complete English Localization:** Localized Rust job progress phases (`phase_bi`), Autopilot Safe Profile steps/scope & HDD/SSD advisories, pinpoint surface repair results/advice/scope, optimization messages/errors, tray notifications (`format_event_notification`), HTML reports (`report.rs`), `space-*` free-space alerts, deleted app categories/sources, `ReadFile` dry-run label, and added UI-boundary translation (`src/i18n_backend.ts`) for previously saved SQLite history/optimizations and forensic/media-repair output.

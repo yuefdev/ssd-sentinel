@@ -73,6 +73,8 @@ const requiredFiles = [
   "assets/screenshots/optimize-tiering.png",
   "assets/screenshots/surface-diagnosis.png",
   "assets/screenshots/recovery-center.png",
+  "linux/index.html",
+  "cli/index.html",
   "crystaldiskinfo-alternative/index.html",
   "hard-disk-sentinel-alternative/index.html",
   "ssd-health-check/index.html",
@@ -93,6 +95,8 @@ assert(robots.includes("Sitemap: https://yuefdev.github.io/ssd-sentinel/sitemap.
 const sitemap = fs.readFileSync(path.join(outDir, "sitemap.xml"), "utf8");
 const expectedUrls = [
   "https://yuefdev.github.io/ssd-sentinel/",
+  "https://yuefdev.github.io/ssd-sentinel/linux/",
+  "https://yuefdev.github.io/ssd-sentinel/cli/",
   "https://yuefdev.github.io/ssd-sentinel/crystaldiskinfo-alternative/",
   "https://yuefdev.github.io/ssd-sentinel/hard-disk-sentinel-alternative/",
   "https://yuefdev.github.io/ssd-sentinel/ssd-health-check/",

@@ -39,8 +39,46 @@ cargo test --manifest-path src-tauri/Cargo.toml --no-fail-fast -j 1
 cargo run --manifest-path src-tauri/Cargo.toml --no-default-features -j 1 --example export_fixture -- results/rust-fixture.json
 node tools/smoke_tauri.mjs results/smoke-dev
 
-# 5. (Elevated PowerShell) Run real cross-volume NTFS VHDX integration suite
+### 5. (Elevated PowerShell) Run real cross-volume NTFS VHDX integration suite
 pwsh -NoProfile -File tools/vhdx_integration_test.ps1
+```
+
+### Linux Build, Test & Packaging Verification
+
+**Prerequisites:** Linux (`x86_64` or `aarch64`), stable Rust toolchain (`cargo`, `rustfmt`, `clippy`), Node.js `>= 22` (for i18n/TS/site checks). No WebKitGTK, GTK, Qt, OpenSSL, or `libdbus` development headers are required for the `native-gui` or headless CLI builds.
+
+```bash
+# 1. Verify TypeScript unit tests, i18n guard, Vite build, and static site validation
+npm ci
+npm run check:i18n
+npm test
+npm run build
+node tools/build_site.mjs
+
+# 2. Verify Rust formatting, Clippy, headless core tests, and native-gui tests
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --all-targets -- -D warnings
+cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --features native-gui --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --no-fail-fast
+cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features native-gui --no-fail-fast
+
+# 3. Build native pure-Rust GUI + companion console CLI and verify zero C UI/SSL/D-Bus links
+cargo build --manifest-path src-tauri/Cargo.toml --release --locked --no-default-features --features native-gui --bin ssd-sentinel
+cargo build --manifest-path src-tauri/Cargo.toml --release --locked --no-default-features --bin ssd-sentinel-cli
+ldd src-tauri/target/release/ssd-sentinel
+if ldd src-tauri/target/release/ssd-sentinel | grep -Eiq "webkit|gtk|adwaita|qt|ssl|dbus|ayatana"; then
+  echo "Forbidden runtime library link detected" >&2
+  exit 1
+fi
+
+# 4. Run headless CLI replay smoke tests (zero physical disk access)
+./src-tauri/target/release/ssd-sentinel-cli --version
+./src-tauri/target/release/ssd-sentinel-cli status --snapshot-dir src-tauri/tests/fixtures --json >/dev/null
+./src-tauri/target/release/ssd-sentinel-cli check --snapshot-dir src-tauri/tests/fixtures --json >/dev/null || test $? -eq 1
+
+# 5. Validate packaging scripts and build .deb package
+bash -n packaging/linux/*.sh packaging/linux/PKGBUILD packaging/linux/PKGBUILD-bin
+./packaging/linux/build-deb.sh
 ```
 
 ---

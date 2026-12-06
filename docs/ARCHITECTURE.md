@@ -1,6 +1,6 @@
 # SSD Sentinel — System Architecture Specification
 
-> **Clean-Room Engineering Statement:** SSD Sentinel is implemented from scratch in Rust, TypeScript, CSS, and PowerShell against documented Windows Win32/NTFS kernel interfaces (`CreateFileW`, `DeviceIoControl`, `FSCTL_*`, `IOCTL_*`, `SetupDi*`, `WinHttp`) and upstream GPLv2+ `smartmontools` (`smartctl.exe`). No proprietary third-party code or runtime binaries are embedded or reverse-engineered into the codebase.
+> **Clean-Room Engineering Statement:** SSD Sentinel is implemented from scratch in Rust, TypeScript, CSS, and PowerShell against documented Windows Win32/NTFS kernel interfaces (`CreateFileW`, `DeviceIoControl`, `FSCTL_*`, `IOCTL_*`, `SetupDi*`, `WinHttp`), documented Linux kernel/freedesktop interfaces (`io_uring`, `O_DIRECT`, `/sys`, `/proc`, `FS_IOC_FIEMAP`, `UDisks2`, `Polkit`, XDG Desktop Portals), and upstream GPLv2+ `smartmontools` (`smartctl`). No proprietary third-party code or runtime binaries are embedded or reverse-engineered into the codebase.
 
 ---
 
@@ -8,14 +8,15 @@
 
 ```mermaid
 flowchart TB
-    subgraph UI["WebView2 Sandbox (TypeScript + CSP)"]
-        TS["src/main.ts + ui.ts + i18n.ts"]
-        DryRun["Dry-Run Manifest & Modal Gate"]
-        TS --> DryRun
+    subgraph UI["Desktop Shells & Headless CLI"]
+        TS["Windows: WebView2 Sandbox (src/main.ts + ui.ts + i18n.ts)"]
+        Egui["Linux: Pure-Rust Native GUI (src-tauri/src/native_gui/)"]
+        CLI["Cross-Platform CLI: ssd-sentinel --cli / ssd-sentinel-cli"]
     end
 
-    subgraph IPC["Tauri 2 IPC Bridge (src-tauri/src/desktop.rs)"]
-        Cmd["#[tauri::command] Handlers + Dialog + Tray + WinHTTP Updater"]
+    subgraph IPC["IPC & Dispatch Layer"]
+        Cmd["Tauri 2 IPC Bridge (desktop.rs) + Tray + WinHTTP Updater"]
+        CLIDispatch["Headless CLI Dispatcher (cli.rs) + EphemeralWriteUnlock"]
     end
 
     subgraph Core["Rust Safety & Execution Core (src-tauri/src/core.rs)"]
@@ -27,27 +28,28 @@ flowchart TB
 
     subgraph Engines["Specialized Storage Engines"]
         RO["Read-Only: model.rs, forensics.rs, recovery.rs, media_repair.rs, surface_triage.rs"]
-        RW["Guarded Mutating: jobs.rs (IOCP Bench), surface_heal.rs, tiering.rs, optimize.rs"]
+        RW["Guarded Mutating: jobs.rs (IOCP / io_uring), surface_heal.rs, tiering.rs, optimize.rs"]
     end
 
-    subgraph OS["Windows Storage Stack & Bundled Tooling"]
-        Win32["Win32 File/Device I/O & IOCTL/FSCTL"]
-        SysCLI["System32 Tools (chkdsk, defrag, fsutil, powercfg)"]
-        Smartctl["Bundled smartmontools 7.5 (smartctl.exe · GPL-2.0-or-later)"]
+    subgraph OS["OS Storage Stacks & Tooling"]
+        Win32["Windows: Win32 File/Device I/O, IOCTL/FSCTL, System32 Tools, Bundled smartctl.exe"]
+        Linux["Linux: io_uring/O_DIRECT (io_linux.rs), UDisks2 (linux_udisks.rs), pkexec --privileged-helper (linux_priv.rs), sysfs/procfs"]
     end
 
-    DryRun -->|"invoke() + token"| Cmd
+    TS -->|"invoke() + token"| Cmd
+    Egui -->|"UiCommand + token"| Guard
+    CLI --> CLIDispatch
     Cmd --> Guard
+    CLIDispatch --> Guard
     Guard --> Token
     Token --> Permit
     Permit --> RO
     Permit --> RW
     Core <--> Store
     RO --> Win32
-    RO --> Smartctl
+    RO --> Linux
     RW --> Win32
-    RW --> SysCLI
-    RW --> Smartctl
+    RW --> Linux
 ```
 
 ### Trust & Privilege Boundaries
@@ -79,7 +81,15 @@ flowchart TB
 | [`surface_heal.rs`](../src-tauri/src/surface_heal.rs) | Raw LBA 200-zone scan, 4K sector micro-probe, pinpoint relocation, quarantine | `physical_scan`: Read-only; repair/isolate: Mutating | None | **Yes** for repair/isolate |
 | [`tiering.rs`](../src-tauri/src/tiering.rs) | Hot/cold candidate scoring, SHA-256 relocation, `FSCTL_SET_REPARSE_POINT` junctions | Analysis: Read-only; relocate/rollback/tier job: Mutating | None | **Yes** for relocate/rollback/tier jobs |
 | [`dev_workspace.rs`](../src-tauri/src/dev_workspace.rs) | Developer project artifact radar, AI model/package cache & WSL/Docker VHDX discovery, allowlisted safe cleaning | Analysis: Read-only; `clean_dev_artifact`: Mutating | None | **Yes** for `clean_dev_artifact` |
-| [`optimize.rs`](../src-tauri/src/optimize.rs) | Write cache IOCTL, TRIM, PCIe ASPM, hibernation, APM, OP shrink/extend, `long_paths`, `ntfs_8dot3`, `compact_wsl_vhdx` | `query_op_bounds`: Read-only; mutations: Mutating | None | **Yes** (except `query_op_bounds`, `autostart`) |
+| [`optimize.rs`](../src-tauri/src/optimize.rs) | Write cache IOCTL, TRIM/`fstrim.timer`, PCIe ASPM, hibernation/`vm.swappiness`, `io_scheduler`, OP shrink/extend, `long_paths`, `ntfs_8dot3`, `compact_wsl_vhdx` | `query_op_bounds`: Read-only; mutations: Mutating | None | **Yes** (except `query_op_bounds`, `autostart`) |
+| [`platform_linux.rs`](../src-tauri/src/platform_linux.rs) | `/sys/block`, `/sys/class/nvme`, `/proc/self/mountinfo`, `/proc/diskstats`, `FS_IOC_FIEMAP`, `FITRIM` | Read-only hardware telemetry (`fstrim` gated) | None | Only `FITRIM` |
+| [`linux_udisks.rs`](../src-tauri/src/linux_udisks.rs) | Pure-Rust `zbus` D-Bus `org.freedesktop.UDisks2` SMART telemetry | Read-only D-Bus query | None | No |
+| [`linux_priv.rs`](../src-tauri/src/linux_priv.rs) | On-demand `pkexec ssd-sentinel --privileged-helper` stdio JSON-RPC helper (`S_IFBLK` / path allowlists) | Scoped privileged block/sysfs/tool ops | None | Enforced by core & helper allowlist |
+| [`io_linux.rs`](../src-tauri/src/io_linux.rs) | Asynchronous `io_uring` + 4K-aligned `O_DIRECT` benchmark engine with `pread`/`pwrite` fallback | Temp benchmark payload | None | **Yes** |
+| [`native_gui/`](../src-tauri/src/native_gui/mod.rs) | Pure-Rust Linux desktop shell (`eframe`/`egui`), XDG Portal pickers/theme, `zbus` StatusNotifierItem tray, `ureq` updater | Config/SQLite + user-clicked updates | User-clicked GitHub HTTPS | Enforces guard & Dry-Run modal |
+| [`cli.rs`](../src-tauri/src/cli.rs) & [`ssd_sentinel_cli.rs`](../src-tauri/src/bin/ssd_sentinel_cli.rs) | Headless CLI (`status`, `check`, `perf`, `smart`, `bench`, `dev`, `tier`, `report`) & console-subsystem Windows companion binary | Read-only except `bench --confirm` (ephemeral unlock) | None | `--confirm` + `EphemeralWriteUnlock` for `bench` |
+
+See [`docs/LINUX.md`](LINUX.md) and [`docs/CLI.md`](CLI.md) for Linux desktop compatibility, privilege separation, and CLI contracts.
 
 ---
 

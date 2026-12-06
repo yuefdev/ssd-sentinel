@@ -48,6 +48,15 @@ This document defines the enforceable safety invariants, crash-consistency guara
 `tiering.rs` unconditionally blocks analysis or relocation — and `dev_workspace.rs` blocks scanning or cleaning — of any path containing or matching:
 `windows`, `program files`, `program files (x86)`, `programdata`, `appdata`, `$recycle.bin`, `system volume information`, `recovery`, `perflogs`, `msocache`, `config.msi`, `ssd-sentinel-arsiv`, `.ssd-sentinel-quarantine`, `$windows.~bt`, `$windows.~ws`, `$sysreset`, `pagefile.sys`, `hiberfil.sys`, `swapfile.sys`, `dumpstack.log`, `dumpstack.log.tmp`, `bootmgr`, `bootnxt`, `ntuser.dat`, `usrclass.dat`, as well as any pre-existing reparse point / symlink.
 
+### S9. Linux Privilege Separation & Raw Device Validation (`linux_priv.rs`)
+- The Linux `native_gui` never launches as `root` (preserving user Wayland sockets and XDG Desktop Portals).
+- Privileged actions run through a single persistent `pkexec ssd-sentinel --privileged-helper` subprocess accepting strictly typed `HelperOp` JSON-RPC commands over stdio (`smartctl` allowlisted flags, `FITRIM`, sysfs scheduler/ASPM/`vm.swappiness`/`write_cache` writes, `hdparm`, `systemctl` `fstrim.timer`, `O_DIRECT` raw reads, `btrfs check --readonly`, `btrfs filesystem defragment`, `e4defrag`, `fsck -n`).
+- Raw block reads validate device paths (`is_valid_block_dev_path` rejects `.`, `..`, empty segments, and sensitive nodes like `/dev/mem`, `/dev/kmem`, `/dev/port`, `/dev/null`, `/dev/shm`, `/dev/tty*`, `/dev/fd`) and perform post-open `fstat` `S_IFBLK` checks before reading with RAII 4K-aligned buffers (`RawAlignedBuf`), eliminating symlink/TOCTOU risks.
+
+### S10. Headless CLI Preferences Isolation (`cli.rs`)
+- Running `--cli bench --confirm` (or `ssd-sentinel-cli bench --confirm`) uses an RAII `EphemeralWriteUnlock` guard scoped strictly in memory to that single benchmark invocation and restores `Core::read_only_guard` on drop without mutating `preferences.json`.
+- Running `bench` without `--confirm` fails closed with exit code `2`.
+
 ---
 
 ## 2. Crash-Consistency & Power-Loss Matrix

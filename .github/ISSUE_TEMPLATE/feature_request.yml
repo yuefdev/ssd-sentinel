@@ -23,9 +23,11 @@ body:
       options:
         - Overview & SMART Telemetry
         - Endurance Forecast & Tray Alerts
-        - Win32 IOCP Benchmark
+        - Disk Benchmark (Win32 IOCP / Linux io_uring)
         - Surface Scan & Pinpoint Repair
         - Storage Optimization & Tiering
-        - File & App Recovery
+        - File & App Recovery (NTFS / Btrfs / ZFS)
+        - Linux Native GUI / Polkit / UDisks2
+        - Headless CLI & Monitoring (ssd-sentinel-cli)
         - Translations / UI Polish
         - Build / Installer / CI

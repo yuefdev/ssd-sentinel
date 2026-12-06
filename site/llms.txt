@@ -1,25 +1,31 @@
 # SSD Sentinel
 
-> Free, open-source (MIT) SSD & HDD health monitor, SMART diagnostics, Win32 IOCP Direct-I/O disk benchmark, deterministic LBA surface scanner, SHA-256 NTFS tiering manager, and strictly read-only NTFS forensic file recovery suite for Windows 10 and Windows 11 (x64).
+> Free, open-source (MIT) SSD & HDD health monitor, SMART diagnostics, Win32 IOCP & Linux `io_uring` Direct-I/O disk benchmark, deterministic LBA surface scanner, SHA-256 storage tiering manager, headless CLI (`ssd-sentinel-cli` / `--cli`), and strictly read-only NTFS + Linux (Btrfs/ZFS/Timeshift/XDG) forensic recovery suite for Windows 10/11 and Linux.
 
-- [Latest Windows Release](https://github.com/yuefdev/ssd-sentinel/releases/latest) provides the NSIS installer, portable ZIP, and `SHA256SUMS.txt`.
-- Tech Stack: Rust + Tauri 2 + TypeScript + Win32/NTFS Kernel APIs + bundled `smartmontools 7.5` (`smartctl.exe`, GNU GPL-2.0-or-later)
-- Safety Model: Default Read-Only Guard (`read_only_guard = true` on fresh installs), structured Dry-Run Execution Manifest with deterministic IPC confirmation tokens, zero hidden telemetry, zero AI/ML models, SLSA Build Provenance attestations, and `SHA256SUMS.txt` verification.
+- [Latest Release](https://github.com/yuefdev/ssd-sentinel/releases/latest) provides Windows NSIS installer, Windows portable ZIP (`ssd-sentinel-cli.exe` included), Linux `.deb`, `.rpm`, `.AppImage`, portable `.tar.gz`, `SHA256SUMS.txt`, and `SHA256SUMS-linux.txt`.
+- Tech Stack: Rust + Tauri 2 + TypeScript (Windows) · Pure-Rust `eframe`/`egui` with zero WebKitGTK/GTK/Qt/OpenSSL/`libdbus` links (Linux) · Win32 IOCP & Linux `io_uring` + `O_DIRECT` + `zbus` UDisks2 + scoped `pkexec --privileged-helper` + `smartmontools 7.5` (GNU GPL-2.0-or-later)
+- Safety Model: Default Read-Only Guard (`read_only_guard = true` on fresh installs), structured Dry-Run Execution Manifest with deterministic IPC confirmation tokens, CLI `EphemeralWriteUnlock` isolation, Nagios/systemd `--cli check` exit codes (`0/1/2/3`), zero hidden telemetry, zero AI/ML models, and SLSA Build Provenance attestations.
 
 ## Website Pages
 
-- [Home — SSD Sentinel Free SSD Health Monitor](https://yuefdev.github.io/ssd-sentinel/): Overview, core features, screenshots, and verified release download.
+- [Home — SSD Sentinel Free Disk Health Monitor (Windows & Linux)](https://yuefdev.github.io/ssd-sentinel/): Overview, core features, screenshots, and verified Windows/Linux downloads.
+- [SSD Sentinel for Linux](https://yuefdev.github.io/ssd-sentinel/linux/): Pure-Rust `eframe`/`egui` architecture, DE compatibility, rootless UDisks2 SMART, Polkit helper, `io_uring`, and Btrfs/ZFS recovery.
+- [SSD Sentinel CLI & Monitoring](https://yuefdev.github.io/ssd-sentinel/cli/): `ssd-sentinel-cli` & `--cli` subcommands (`status`, `check`, `perf`, `smart`, `dev`, `tier`, `report`, `bench`).
 - [SSD Sentinel vs CrystalDiskInfo](https://yuefdev.github.io/ssd-sentinel/crystaldiskinfo-alternative/): Honest open-source comparison with CrystalDiskInfo.
 - [Free Hard Disk Sentinel Alternative](https://yuefdev.github.io/ssd-sentinel/hard-disk-sentinel-alternative/): Feature-by-feature comparison with Hard Disk Sentinel.
 - [How to Check SSD Health on Windows 10 & 11](https://yuefdev.github.io/ssd-sentinel/ssd-health-check/): Step-by-step SMART, PowerShell, and physical warning-sign guide.
 - [How to Check NVMe SSD Lifespan & TBW](https://yuefdev.github.io/ssd-sentinel/nvme-lifespan/): Interpreting NVMe Percentage Used, Available Spare, and 720-sample endurance forecasts.
-- [Free SSD Benchmark Tool (Win32 IOCP Direct-I/O)](https://yuefdev.github.io/ssd-sentinel/benchmark/): Unbuffered Direct-I/O throughput, IOPS, latency, and PCIe/SATA link bottleneck detection.
+- [Free SSD Benchmark Tool (Direct-I/O)](https://yuefdev.github.io/ssd-sentinel/benchmark/): Unbuffered Direct-I/O throughput, IOPS, latency, and PCIe/SATA link bottleneck detection.
 - [Frequently Asked Questions](https://yuefdev.github.io/ssd-sentinel/faq/): Answers on safety, SmartScreen unsigned notices, Read-Only Guard, licensing, and Snapshot Replay Mode.
 
 ## Source & Engineering Documentation
 
 - [GitHub Repository](https://github.com/yuefdev/ssd-sentinel)
-- [GitHub Releases & SHA256SUMS.txt](https://github.com/yuefdev/ssd-sentinel/releases)
+- [GitHub Releases & SHA256SUMS](https://github.com/yuefdev/ssd-sentinel/releases)
+- [Project Roadmap](https://github.com/yuefdev/ssd-sentinel/blob/main/ROADMAP.md)
+- [Linux Port Guide](https://github.com/yuefdev/ssd-sentinel/blob/main/docs/LINUX.md)
+- [CLI Reference](https://github.com/yuefdev/ssd-sentinel/blob/main/docs/CLI.md)
+- [Health Scoring & Endurance Math Spec](https://github.com/yuefdev/ssd-sentinel/blob/main/docs/HEALTH_SCORING.md)
 - [Architecture Specification](https://github.com/yuefdev/ssd-sentinel/blob/main/docs/ARCHITECTURE.md)
 - [Safety & Crash-Consistency Spec](https://github.com/yuefdev/ssd-sentinel/blob/main/docs/SAFETY_SPEC.md)
 - [Security Policy](https://github.com/yuefdev/ssd-sentinel/blob/main/SECURITY.md)
