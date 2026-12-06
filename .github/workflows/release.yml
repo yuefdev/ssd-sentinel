@@ -163,6 +163,22 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File tools/package_portable.ps1 -OutDir release-assets
 
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+
+      - name: Generate CycloneDX SBOM
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo cyclonedx --manifest-path src-tauri/Cargo.toml --format json --spec-version 1.5 --override-filename ssd-sentinel-sbom
+          if ($LASTEXITCODE -ne 0) { throw "cargo cyclonedx failed ($LASTEXITCODE)" }
+          $sbom = Get-ChildItem -Path . -Recurse -Depth 1 -Filter "ssd-sentinel-sbom*.json" -File | Select-Object -First 1
+          if (-not $sbom) { throw "Missing generated CycloneDX SBOM JSON file" }
+          Copy-Item -LiteralPath $sbom.FullName -Destination "release-assets\ssd-sentinel-sbom.cdx.json" -Force
+          Remove-Item -LiteralPath $sbom.FullName -Force
+
       - name: Stage release artifacts and generate SHA256SUMS.txt
         shell: pwsh
         run: |
@@ -195,6 +211,7 @@ jobs:
           path: |
             release-assets/*-setup.exe
             release-assets/*-portable.zip
+            release-assets/ssd-sentinel-sbom.cdx.json
             release-assets/SHA256SUMS.txt
 
       - name: Generate SLSA / GitHub Build Provenance Attestation
@@ -204,6 +221,7 @@ jobs:
           subject-path: |
             release-assets/*-setup.exe
             release-assets/*-portable.zip
+            release-assets/ssd-sentinel-sbom.cdx.json
             release-assets/SHA256SUMS.txt
 
       - name: Publish GitHub Release (Production or RC Pre-Release)
@@ -218,11 +236,22 @@ jobs:
             release-assets/*-setup.exe
             release-assets/*-portable.zip
             release-assets/smartmontools-7.5-RELEASE_7_5-source.tar.gz
+            release-assets/ssd-sentinel-sbom.cdx.json
             release-assets/SHA256SUMS.txt
 
   build-linux-release:
-    name: Build Linux Packages (.deb, .rpm, AppImage, tar.gz) & Attest Provenance
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            sums_file: SHA256SUMS-linux.txt
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            sums_file: SHA256SUMS-linux-aarch64.txt
+    name: Build Linux Packages (${{ matrix.arch }}) & Attest Provenance
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -262,7 +291,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y rpm desktop-file-utils file zsync
-          curl -fsSL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o /tmp/appimagetool
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.arch }}.AppImage" -o /tmp/appimagetool
           chmod +x /tmp/appimagetool
           sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
 
@@ -308,22 +337,22 @@ jobs:
           test "$check_rc" -eq 1
           printf '%s' "$check_out" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (d.exit_code !== 1 || d.status !== "warning" || !Array.isArray(d.drives) || d.drives.length === 0) process.exit(1);'
 
-      - name: Package .deb, .rpm, AppImage, portable .tar.gz and SHA256SUMS-linux.txt
+      - name: Package .deb, .rpm, AppImage, portable .tar.gz and SHA256SUMS
         run: |
           set -euo pipefail
           VERSION="$(grep '^version' src-tauri/Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
           mkdir -p release-assets-linux
 
           ./packaging/linux/build-deb.sh
-          cp dist/ssd-sentinel_*_amd64.deb release-assets-linux/
+          cp dist/ssd-sentinel_*.deb release-assets-linux/
 
           ./packaging/linux/build-rpm.sh
           cp dist/ssd-sentinel-*.rpm release-assets-linux/
 
           APPIMAGE_EXTRACT_AND_RUN=1 ./packaging/linux/build-appimage.sh
-          cp dist/SSD-Sentinel-*-x86_64.AppImage release-assets-linux/
+          cp dist/SSD-Sentinel-*.AppImage release-assets-linux/
 
-          PORTABLE_NAME="ssd-sentinel-${VERSION}-linux-x86_64"
+          PORTABLE_NAME="ssd-sentinel-${VERSION}-linux-${{ matrix.arch }}"
           STAGE_DIR="/tmp/${PORTABLE_NAME}"
           rm -rf "$STAGE_DIR"
           mkdir -p "$STAGE_DIR/icons" "$STAGE_DIR/packaging/linux" "$STAGE_DIR/docs"
@@ -376,15 +405,15 @@ jobs:
           tar -C /tmp -czf "release-assets-linux/${PORTABLE_NAME}.tar.gz" "${PORTABLE_NAME}"
           rm -rf "$STAGE_DIR"
 
-          (cd release-assets-linux && sha256sum * > SHA256SUMS-linux.txt)
+          (cd release-assets-linux && sha256sum * > "${{ matrix.sums_file }}")
           ls -lh release-assets-linux/
-          cat release-assets-linux/SHA256SUMS-linux.txt
+          cat "release-assets-linux/${{ matrix.sums_file }}"
 
       - name: Upload Linux staging artifact (manual workflow_dispatch without target release)
         if: github.event_name == 'workflow_dispatch' && inputs.attach_linux_to_release == ''
         uses: actions/upload-artifact@v4
         with:
-          name: ssd-sentinel-linux-staging-${{ inputs.tag }}
+          name: ssd-sentinel-linux-${{ matrix.arch }}-staging-${{ inputs.tag }}
           path: release-assets-linux/*
 
       - name: Generate SLSA / GitHub Build Provenance Attestation (Linux)

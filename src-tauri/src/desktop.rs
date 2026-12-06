@@ -1567,81 +1567,7 @@ fn tray_image(temp: Option<u32>, critical: bool, warning: bool) -> Image<'static
     Image::new_owned(rgba, 32, 32)
 }
 
-#[cfg(windows)]
-fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
-    let raw = path.to_string_lossy();
-    if let Some(rest) = raw.strip_prefix("\\\\?\\") {
-        if !rest.starts_with("UNC\\") {
-            return PathBuf::from(rest);
-        }
-    }
-    path
-}
-
-#[cfg(not(windows))]
-fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
-    path
-}
-
-/// Where the app keeps its SQLite history, preferences and WebView2 profile.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoragePaths {
-    pub portable: bool,
-    pub data_dir: PathBuf,
-    /// `None` keeps Tauri's default WebView2 profile (only valid for installed mode).
-    pub webview_data_dir: Option<PathBuf>,
-}
-
-/// Decides between installed (`%LOCALAPPDATA%`) and portable (next to the exe) storage.
-///
-/// Portable mode is enabled by `--portable`, `SSD_SENTINEL_PORTABLE=1`, or a `portable.txt` /
-/// `portable` marker file beside the executable. An explicit `--data-dir` always wins for the
-/// app data folder, and `WEBVIEW2_USER_DATA_FOLDER` always wins for the WebView2 profile.
-pub fn resolve_storage_paths(
-    exe_dir: Option<&Path>,
-    default_local_data_dir: Option<&Path>,
-    explicit_data_dir: Option<PathBuf>,
-    cli_portable: bool,
-    env_portable: Option<&str>,
-    env_webview_dir: Option<PathBuf>,
-) -> Result<StoragePaths, String> {
-    let marker_present =
-        exe_dir.is_some_and(|d| d.join("portable.txt").is_file() || d.join("portable").is_file());
-    let env_flag = env_portable.is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    });
-    let portable = cli_portable || env_flag || marker_present;
-    let env_webview_dir = env_webview_dir.filter(|p| !p.as_os_str().is_empty());
-    if portable {
-        let data_dir = match explicit_data_dir {
-            Some(dir) => dir,
-            None => exe_dir
-                .ok_or("Cannot locate the executable folder for portable mode.")?
-                .join("data"),
-        };
-        let webview_data_dir = env_webview_dir.or_else(|| Some(data_dir.join("webview2")));
-        Ok(StoragePaths {
-            portable: true,
-            data_dir,
-            webview_data_dir,
-        })
-    } else {
-        let data_dir = match explicit_data_dir {
-            Some(dir) => dir,
-            None => default_local_data_dir
-                .ok_or("Cannot resolve the app local data folder.")?
-                .to_path_buf(),
-        };
-        Ok(StoragePaths {
-            portable: false,
-            data_dir,
-            webview_data_dir: env_webview_dir,
-        })
-    }
-}
+pub use crate::paths::{resolve_storage_paths, StoragePaths};
 
 pub fn run() {
     #[cfg(target_os = "linux")]
@@ -1711,26 +1637,8 @@ pub fn run() {
         ])
         .setup(move |app| {
             let mut explicit_data_dir: Option<PathBuf> = None;
+            let mut explicit_smartctl: Option<PathBuf> = None;
             let mut cli_portable = false;
-            let resource = strip_verbatim_prefix(
-                app.path()
-                    .resource_dir()?
-                    .join("smartmontools/bin/smartctl.exe"),
-            );
-            let exe_sibling = std::env::current_exe().ok().and_then(|exe| {
-                exe.parent()
-                    .map(|dir| strip_verbatim_prefix(dir.join("smartmontools/bin/smartctl.exe")))
-            });
-            let mut smartctl = if resource.is_file() {
-                resource
-            } else if let Some(sibling) = exe_sibling.filter(|p| p.is_file()) {
-                sibling
-            } else if cfg!(target_os = "linux") {
-                crate::platform::discover_smartctl()
-            } else {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../tools/smartmontools/bin/smartctl.exe")
-            };
             let mut snapshot_dir = None;
             let mut args = std::env::args().skip(1);
             while let Some(arg) = args.next() {
@@ -1747,28 +1655,29 @@ pub fn run() {
                     }
                     "--portable" => cli_portable = true,
                     "--smartctl" => {
-                        smartctl = PathBuf::from(args.next().ok_or("--smartctl requires a path")?)
+                        explicit_smartctl =
+                            Some(PathBuf::from(args.next().ok_or("--smartctl requires a path")?))
                     }
                     "--app-cache-minimized" | "--minimized" | "--elevated-relaunch" => {}
                     _ => return Err(format!("Bilinmeyen seçenek / Unknown option: {arg}").into()),
                 }
             }
-            let exe_dir = std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(|p| strip_verbatim_prefix(p.to_path_buf())));
+            let resource_dir = app.path().resource_dir().ok();
+            let dev_fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../tools/smartmontools/bin/smartctl.exe");
+            let smartctl = crate::paths::resolve_smartctl(
+                explicit_smartctl,
+                resource_dir.as_deref(),
+                cfg!(windows).then_some(dev_fallback.as_path()),
+            );
+            let exe_dir = crate::paths::current_exe_dir();
             let env_portable = std::env::var("SSD_SENTINEL_PORTABLE").ok();
             let env_webview_dir = std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").map(PathBuf::from);
-            let marker_portable = exe_dir.as_deref().is_some_and(|d| {
-                d.join("portable.txt").is_file() || d.join("portable").is_file()
-            });
-            let will_be_portable = cli_portable
-                || marker_portable
-                || env_portable.as_deref().is_some_and(|v| {
-                    matches!(
-                        v.trim().to_ascii_lowercase().as_str(),
-                        "1" | "true" | "yes" | "on"
-                    )
-                });
+            let will_be_portable = crate::paths::is_portable_requested(
+                exe_dir.as_deref(),
+                cli_portable,
+                env_portable.as_deref(),
+            );
             // Portable mode must never touch %LOCALAPPDATA%.
             let default_local = if will_be_portable || explicit_data_dir.is_some() {
                 None

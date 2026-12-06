@@ -15,7 +15,7 @@ use std::{
     fs,
     io::{Read as _, Write as _},
     os::unix::net::{UnixListener, UnixStream},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -25,53 +25,6 @@ use std::{
 use views::{Tab, UiAppState, UiCommand, WorkerEvent};
 
 const ICON_128_PNG: &[u8] = include_bytes!("../../icons/128x128.png");
-
-struct StoragePaths {
-    data_dir: PathBuf,
-    portable: bool,
-}
-
-fn resolve_linux_storage_paths(
-    exe_dir: Option<&Path>,
-    explicit_data_dir: Option<PathBuf>,
-    cli_portable: bool,
-) -> StoragePaths {
-    let env_portable = std::env::var("SSD_SENTINEL_PORTABLE")
-        .ok()
-        .is_some_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
-    let marker =
-        exe_dir.is_some_and(|d| d.join("portable.txt").is_file() || d.join("portable").is_file());
-    let portable = cli_portable || env_portable || marker;
-
-    if let Some(dir) = explicit_data_dir {
-        return StoragePaths {
-            data_dir: dir,
-            portable,
-        };
-    }
-    if portable {
-        if let Some(dir) = exe_dir {
-            return StoragePaths {
-                data_dir: dir.join("data"),
-                portable: true,
-            };
-        }
-    }
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    StoragePaths {
-        data_dir: base.join("ssd-sentinel"),
-        portable: false,
-    }
-}
 
 fn socket_path() -> PathBuf {
     if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
@@ -1069,10 +1022,22 @@ pub fn run() -> i32 {
         None
     };
 
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(Path::to_path_buf));
-    let storage = resolve_linux_storage_paths(exe_dir.as_deref(), explicit_data_dir, cli_portable);
+    let exe_dir = crate::paths::current_exe_dir();
+    let env_portable = std::env::var("SSD_SENTINEL_PORTABLE").ok();
+    let default_local = crate::paths::default_user_data_dir();
+    let storage = crate::paths::resolve_storage_paths(
+        exe_dir.as_deref(),
+        Some(&default_local),
+        explicit_data_dir,
+        cli_portable,
+        env_portable.as_deref(),
+        None,
+    )
+    .unwrap_or_else(|_| crate::paths::StoragePaths {
+        portable: false,
+        data_dir: default_local.clone(),
+        webview_data_dir: None,
+    });
     if let Err(e) = fs::create_dir_all(&storage.data_dir) {
         eprintln!(
             "Could not create data dir {}: {e}",
@@ -1081,7 +1046,7 @@ pub fn run() -> i32 {
         return 1;
     }
 
-    let smartctl = smartctl_override.unwrap_or_else(platform::discover_smartctl);
+    let smartctl = crate::paths::resolve_smartctl(smartctl_override, None, None);
     let core = match Core::new(Config {
         smartctl,
         data_dir: storage.data_dir,

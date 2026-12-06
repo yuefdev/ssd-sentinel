@@ -13,6 +13,7 @@ pub mod linux_udisks;
 pub mod media_repair;
 pub mod model;
 pub mod optimize;
+pub mod paths;
 pub mod platform;
 #[cfg(target_os = "linux")]
 pub mod platform_linux;

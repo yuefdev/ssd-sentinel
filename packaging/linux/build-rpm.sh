@@ -5,9 +5,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 VERSION="$(grep '^version' "$REPO_ROOT/src-tauri/Cargo.toml" | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
 BIN_PATH="$REPO_ROOT/src-tauri/target/release/ssd-sentinel"
+CLI_BIN_PATH="$REPO_ROOT/src-tauri/target/release/ssd-sentinel-cli"
 
 if [[ ! -x "$BIN_PATH" ]]; then
-  (cd "$REPO_ROOT/src-tauri" && cargo build --release --locked --no-default-features --features native-gui)
+  (cd "$REPO_ROOT/src-tauri" && cargo build --release --locked --no-default-features --features native-gui --bin ssd-sentinel)
+fi
+if [[ ! -x "$CLI_BIN_PATH" ]]; then
+  (cd "$REPO_ROOT/src-tauri" && cargo build --release --locked --no-default-features --bin ssd-sentinel-cli)
 fi
 
 if ! command -v rpmbuild >/dev/null 2>&1; then
@@ -20,6 +24,9 @@ trap 'rm -rf "$TOPDIR"' EXIT
 mkdir -p "$TOPDIR"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
 
 cp "$BIN_PATH" "$TOPDIR/SOURCES/ssd-sentinel"
+cp "$CLI_BIN_PATH" "$TOPDIR/SOURCES/ssd-sentinel-cli"
+cp "$SCRIPT_DIR/ssd-sentinel-check.service" "$TOPDIR/SOURCES/"
+cp "$SCRIPT_DIR/ssd-sentinel-check.timer" "$TOPDIR/SOURCES/"
 cp "$SCRIPT_DIR/com.ssdsentinel.desktop.desktop" "$TOPDIR/SOURCES/"
 cp "$SCRIPT_DIR/com.ssdsentinel.desktop.metainfo.xml" "$TOPDIR/SOURCES/"
 cp "$SCRIPT_DIR/com.ssdsentinel.desktop.policy" "$TOPDIR/SOURCES/"

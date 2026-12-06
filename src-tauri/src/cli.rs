@@ -1,6 +1,6 @@
 use crate::{
     core::{Config, Core, JobRequest},
-    dev_workspace, platform, report, tiering,
+    dev_workspace, paths, platform, report, tiering,
 };
 use serde_json::{json, Value};
 use std::{
@@ -29,44 +29,14 @@ impl Drop for EphemeralWriteUnlock<'_> {
     }
 }
 
-fn cli_exe_dir() -> Option<PathBuf> {
-    std::env::current_exe().ok().and_then(|p| {
-        p.parent().map(|d| {
-            #[cfg(windows)]
-            {
-                PathBuf::from(d.to_string_lossy().trim_start_matches("\\\\?\\"))
-            }
-            #[cfg(not(windows))]
-            {
-                d.to_path_buf()
-            }
-        })
-    })
-}
-
 fn resolve_cli_data_dir(
     snapshot_dir: Option<&PathBuf>,
     explicit_data_dir: Option<PathBuf>,
     portable_flag: bool,
 ) -> (PathBuf, bool, bool) {
-    let exe_dir = cli_exe_dir();
-    let env_portable = std::env::var("SSD_SENTINEL_PORTABLE")
-        .ok()
-        .is_some_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
-    let marker = exe_dir
-        .as_deref()
-        .is_some_and(|d| d.join("portable.txt").is_file() || d.join("portable").is_file());
-    let is_portable = portable_flag || env_portable || marker;
-
-    if let Some(dir) = explicit_data_dir {
-        return (dir, false, is_portable);
-    }
-    if snapshot_dir.is_some() {
+    let exe_dir = paths::current_exe_dir();
+    let env_portable = std::env::var("SSD_SENTINEL_PORTABLE").ok();
+    if snapshot_dir.is_some() && explicit_data_dir.is_none() {
         let seq = REPLAY_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
             "ssd-sentinel-cli-replay-{}-{seq}",
@@ -74,25 +44,18 @@ fn resolve_cli_data_dir(
         ));
         return (dir, true, false);
     }
-    if is_portable {
-        if let Some(dir) = exe_dir {
-            return (dir.join("data"), false, true);
-        }
+    let default_local = paths::default_user_data_dir();
+    match paths::resolve_storage_paths(
+        exe_dir.as_deref(),
+        Some(&default_local),
+        explicit_data_dir,
+        portable_flag,
+        env_portable.as_deref(),
+        None,
+    ) {
+        Ok(resolved) => (resolved.data_dir, false, resolved.portable),
+        Err(_) => (default_local, false, false),
     }
-    #[cfg(windows)]
-    let dir = std::env::var_os("LOCALAPPDATA")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .map(|base| base.join("com.ssdsentinel.desktop"))
-        .unwrap_or_else(|| std::env::temp_dir().join("ssd-sentinel"));
-    #[cfg(not(windows))]
-    let dir = std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("ssd-sentinel");
-    (dir, false, false)
 }
 
 fn build_core(
@@ -106,7 +69,7 @@ fn build_core(
     let cleanup = should_cleanup.then(|| data_dir.clone());
     fs::create_dir_all(&data_dir).map_err(|e| format!("data_dir: {e}"))?;
     let core = Core::new(Config {
-        smartctl: explicit_smartctl.unwrap_or_else(platform::discover_smartctl),
+        smartctl: paths::resolve_smartctl(explicit_smartctl, None, None),
         data_dir,
         snapshot_dir,
     })?;

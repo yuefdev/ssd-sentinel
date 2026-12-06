@@ -63,7 +63,7 @@ Phase 1 removes adoption friction on both platforms: reliable Windows CLI termin
 - [x] **Add headless monitoring command (`--cli check`) & systemd user units**:
   - Nagios/Zabbix/Uptime Kuma/cron-compatible `--cli check [--warn-temp <C>] [--crit-temp <C>] [--min-health <PCT>] [--json]` returning `0=OK`, `1=WARNING`, `2=CRITICAL`, `3=ERROR`.
   - Added reference `packaging/linux/ssd-sentinel-check.service` and `packaging/linux/ssd-sentinel-check.timer`.
-- [ ] **Extract shared storage & `smartctl` resolver (`src-tauri/src/paths.rs`)**:
+- [x] **Extract shared storage & `smartctl` resolver (`src-tauri/src/paths.rs`)**:
   - Unify path resolution helper code between `desktop.rs`, `native_gui/mod.rs`, and `cli.rs`.
 
 ### Windows Code Signing & SmartScreen Strategy
@@ -83,8 +83,8 @@ Phase 1 removes adoption friction on both platforms: reliable Windows CLI termin
   - Publish `yuefdev/scoop-bucket` (and upstream to `ScoopInstaller/Extras` after reaching `100+` stars / `50+` forks).
   - Publish `ssd-sentinel` and `ssd-sentinel-bin` to Arch Linux AUR with `.SRCINFO`.
   - Publish `ssd-sentinel-cli` to `crates.io` (`cargo install ssd-sentinel-cli`) and contribute `ssd-sentinel` to Nixpkgs.
-- [ ] **Linux ARM64 (`aarch64`), `cargo deny`, RPM/AppImage CI & SBOMs**:
-  - Enforce `cargo deny check` (`src-tauri/deny.toml`) in CI, test `build-rpm.sh` and `build-appimage.sh` in PR CI, add `aarch64` Linux release artifacts, and emit CycloneDX SBOMs on tagged releases.
+- [x] **Linux ARM64 (`aarch64`), `cargo deny`, RPM/AppImage CI & SBOMs**:
+  - Enforced `cargo deny check` (`src-tauri/deny.toml`) and CycloneDX SBOM validation in CI, added `build-rpm.sh`/`build-appimage.sh` + `desktop-file-validate` checks to PR CI, added `ubuntu-24.04-arm` (`aarch64`) Linux release matrix artifacts, and attached CycloneDX SBOMs (`ssd-sentinel-sbom.cdx.json`) to tagged releases.
 - [ ] **Community Discovery & Launch Waves**:
   - Reach `50+` GitHub stars for `awesome-rust`, then run coordinated technical launches across Show HN, `r/linux`, `r/rust`, `r/DataHoarder`, `r/selfhosted`, `r/windows11`, and AlternativeTo.
 

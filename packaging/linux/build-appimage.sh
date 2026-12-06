@@ -6,9 +6,13 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 VERSION="$(grep '^version' "$REPO_ROOT/src-tauri/Cargo.toml" | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
 ARCH="$(uname -m)"
 BIN_PATH="$REPO_ROOT/src-tauri/target/release/ssd-sentinel"
+CLI_BIN_PATH="$REPO_ROOT/src-tauri/target/release/ssd-sentinel-cli"
 
 if [[ ! -x "$BIN_PATH" ]]; then
-  (cd "$REPO_ROOT/src-tauri" && cargo build --release --locked --no-default-features --features native-gui)
+  (cd "$REPO_ROOT/src-tauri" && cargo build --release --locked --no-default-features --features native-gui --bin ssd-sentinel)
+fi
+if [[ ! -x "$CLI_BIN_PATH" ]]; then
+  (cd "$REPO_ROOT/src-tauri" && cargo build --release --locked --no-default-features --bin ssd-sentinel-cli)
 fi
 
 OUT_DIR="$REPO_ROOT/dist"
@@ -23,6 +27,7 @@ mkdir -p \
   "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 
 install -m755 "$BIN_PATH" "$APPDIR/usr/bin/ssd-sentinel"
+install -m755 "$CLI_BIN_PATH" "$APPDIR/usr/bin/ssd-sentinel-cli"
 install -m644 "$SCRIPT_DIR/com.ssdsentinel.desktop.desktop" "$APPDIR/com.ssdsentinel.desktop.desktop"
 install -m644 "$SCRIPT_DIR/com.ssdsentinel.desktop.desktop" "$APPDIR/usr/share/applications/com.ssdsentinel.desktop.desktop"
 install -m644 "$SCRIPT_DIR/com.ssdsentinel.desktop.metainfo.xml" "$APPDIR/usr/share/metainfo/com.ssdsentinel.desktop.metainfo.xml"

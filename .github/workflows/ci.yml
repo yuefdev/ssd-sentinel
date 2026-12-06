@@ -150,13 +150,28 @@ jobs:
       - name: Audit runtime npm dependencies
         run: npm audit --omit=dev --audit-level=high
 
-      - name: Install cargo-audit
+      - name: Install Cargo supply-chain tools (audit, deny, cyclonedx)
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-audit
+          tool: cargo-audit, cargo-deny, cargo-cyclonedx
 
       - name: Run RustSec vulnerability audit
         run: cargo audit -f src-tauri/Cargo.lock
+
+      - name: Run cargo-deny license, advisory & supply-chain policy
+        run: cargo deny --manifest-path src-tauri/Cargo.toml -c src-tauri/deny.toml check
+
+      - name: Generate & validate CycloneDX SBOM
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo cyclonedx --manifest-path src-tauri/Cargo.toml --format json --spec-version 1.5 --override-filename ssd-sentinel-sbom
+          if ($LASTEXITCODE -ne 0) { throw "cargo cyclonedx failed ($LASTEXITCODE)" }
+          $sbom = Get-ChildItem -Path . -Recurse -Depth 1 -Filter "ssd-sentinel-sbom*.json" -File | Select-Object -First 1
+          if (-not $sbom) { throw "Missing generated CycloneDX SBOM JSON file" }
+          node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if (d.bomFormat !== "CycloneDX" || !Array.isArray(d.components) || d.components.length === 0) process.exit(1); console.log("CycloneDX SBOM OK, components:", d.components.length);' "$($sbom.FullName)"
+          if ($LASTEXITCODE -ne 0) { throw "CycloneDX SBOM validation failed ($LASTEXITCODE)" }
+          Remove-Item -LiteralPath $sbom.FullName -Force
 
   linux-native-ci:
     name: Linux Native Rust GUI + CLI + i18n + Packaging CI
@@ -235,9 +250,30 @@ jobs:
           printf '%s' "$check_out" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (d.exit_code !== 1 || d.status !== "warning" || !Array.isArray(d.drives) || d.drives.length === 0) process.exit(1);'
           test "$bench_rc" -eq 2
 
-      - name: Verify Linux packaging scripts, Scoop JSON, and build .deb package
+      - name: Install Linux packaging tools (rpm, desktop-file-utils)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm desktop-file-utils
+
+      - name: Verify Linux packaging scripts, Scoop JSON, and build .deb/.rpm/AppDir packages
         run: |
           node -e 'JSON.parse(require("fs").readFileSync("packaging/scoop/ssd-sentinel.json","utf8"))'
           bash -n packaging/linux/*.sh packaging/linux/PKGBUILD packaging/linux/PKGBUILD-bin
+          desktop-file-validate packaging/linux/com.ssdsentinel.desktop.desktop
+
           ./packaging/linux/build-deb.sh
           dpkg-deb --info dist/ssd-sentinel_*.deb
+          deb_contents="$(dpkg-deb --contents dist/ssd-sentinel_*.deb)"
+          grep -q 'usr/bin/ssd-sentinel$' <<<"$deb_contents"
+          grep -q 'usr/bin/ssd-sentinel-cli$' <<<"$deb_contents"
+          grep -q 'usr/lib/systemd/user/ssd-sentinel-check.timer$' <<<"$deb_contents"
+
+          ./packaging/linux/build-rpm.sh
+          rpm_contents="$(rpm -qlp dist/ssd-sentinel-*.rpm)"
+          grep -q '^/usr/bin/ssd-sentinel$' <<<"$rpm_contents"
+          grep -q '^/usr/bin/ssd-sentinel-cli$' <<<"$rpm_contents"
+          grep -q '^/usr/lib/systemd/user/ssd-sentinel-check.timer$' <<<"$rpm_contents"
+
+          ./packaging/linux/build-appimage.sh
+          test -x dist/SSD-Sentinel.AppDir/usr/bin/ssd-sentinel
+          test -x dist/SSD-Sentinel.AppDir/usr/bin/ssd-sentinel-cli

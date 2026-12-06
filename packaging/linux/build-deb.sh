@@ -6,9 +6,13 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 VERSION="$(grep '^version' "$REPO_ROOT/src-tauri/Cargo.toml" | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
 ARCH="$(dpkg --print-architecture 2>/dev/null || uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
 BIN_PATH="$REPO_ROOT/src-tauri/target/release/ssd-sentinel"
+CLI_BIN_PATH="$REPO_ROOT/src-tauri/target/release/ssd-sentinel-cli"
 
 if [[ ! -x "$BIN_PATH" ]]; then
-  (cd "$REPO_ROOT/src-tauri" && cargo build --release --locked --no-default-features --features native-gui)
+  (cd "$REPO_ROOT/src-tauri" && cargo build --release --locked --no-default-features --features native-gui --bin ssd-sentinel)
+fi
+if [[ ! -x "$CLI_BIN_PATH" ]]; then
+  (cd "$REPO_ROOT/src-tauri" && cargo build --release --locked --no-default-features --bin ssd-sentinel-cli)
 fi
 
 STAGE="$(mktemp -d /tmp/ssd-sentinel-deb.XXXXXX)"
@@ -18,6 +22,7 @@ PKG_DIR="$STAGE/ssd-sentinel_${VERSION}_${ARCH}"
 mkdir -p \
   "$PKG_DIR/DEBIAN" \
   "$PKG_DIR/usr/bin" \
+  "$PKG_DIR/usr/lib/systemd/user" \
   "$PKG_DIR/usr/share/applications" \
   "$PKG_DIR/usr/share/metainfo" \
   "$PKG_DIR/usr/share/polkit-1/actions" \
@@ -26,6 +31,9 @@ mkdir -p \
   "$PKG_DIR/usr/share/icons/hicolor/256x256/apps"
 
 install -m755 "$BIN_PATH" "$PKG_DIR/usr/bin/ssd-sentinel"
+install -m755 "$CLI_BIN_PATH" "$PKG_DIR/usr/bin/ssd-sentinel-cli"
+install -m644 "$SCRIPT_DIR/ssd-sentinel-check.service" "$PKG_DIR/usr/lib/systemd/user/ssd-sentinel-check.service"
+install -m644 "$SCRIPT_DIR/ssd-sentinel-check.timer" "$PKG_DIR/usr/lib/systemd/user/ssd-sentinel-check.timer"
 install -m644 "$SCRIPT_DIR/com.ssdsentinel.desktop.desktop" "$PKG_DIR/usr/share/applications/com.ssdsentinel.desktop.desktop"
 install -m644 "$SCRIPT_DIR/com.ssdsentinel.desktop.metainfo.xml" "$PKG_DIR/usr/share/metainfo/com.ssdsentinel.desktop.metainfo.xml"
 install -m644 "$SCRIPT_DIR/com.ssdsentinel.desktop.policy" "$PKG_DIR/usr/share/polkit-1/actions/com.ssdsentinel.desktop.policy"
