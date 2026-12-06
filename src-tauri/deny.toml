@@ -1,5 +1,4 @@
 # cargo-deny v2 policy for SSD Sentinel
-version = 2
 
 [graph]
 targets = [
