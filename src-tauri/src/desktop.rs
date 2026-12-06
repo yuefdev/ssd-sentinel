@@ -6,7 +6,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{atomic::Ordering, Arc},
     time::Duration,
 };
@@ -1572,7 +1572,7 @@ pub use crate::paths::{resolve_storage_paths, StoragePaths};
 pub fn run() {
     #[cfg(target_os = "linux")]
     if std::env::var_os("WAYLAND_DISPLAY").is_some()
-        && Path::new("/proc/driver/nvidia/version").exists()
+        && std::path::Path::new("/proc/driver/nvidia/version").exists()
         && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
     {
         unsafe {
@@ -2098,7 +2098,8 @@ mod tests {
     #[test]
     fn portable_storage_resolution_honours_markers_flags_and_overrides() {
         let exe = tempfile::tempdir().unwrap();
-        let local = Path::new("C:\\Users\\demo\\AppData\\Local\\com.ssdsentinel.desktop");
+        let local =
+            std::path::Path::new("C:\\Users\\demo\\AppData\\Local\\com.ssdsentinel.desktop");
 
         // Installed mode: no marker, no flag.
         let installed =

@@ -159,7 +159,8 @@ jobs:
         run: cargo audit -f src-tauri/Cargo.lock
 
       - name: Run cargo-deny license, advisory & supply-chain policy
-        run: cargo deny --manifest-path src-tauri/Cargo.toml -c src-tauri/deny.toml check
+        working-directory: src-tauri
+        run: cargo deny check
 
       - name: Generate & validate CycloneDX SBOM
         shell: pwsh

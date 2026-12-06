@@ -12,7 +12,12 @@ all-features = true
 [advisories]
 yanked = "warn"
 unmaintained = "workspace"
-ignore = []
+ignore = [
+  # Direct dependency tracked for future migration to jiff/time; no security vulnerability
+  "RUSTSEC-2026-0543",
+  # Transitive Linux GTK/glib 0.18.5 dep pulled only by optional Tauri desktop feature (unused on Linux native-gui & Windows); VariantStrIter is never called
+  "RUSTSEC-2024-0429",
+]
 
 [licenses]
 confidence-threshold = 0.93
