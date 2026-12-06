@@ -265,6 +265,39 @@ pub fn validate_options(kind: &str, options: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Builds a canonical `benchmark` job options payload matching `validate_options`.
+pub fn benchmark_options(profile: &str, mode: &str, size_mib: u64, repeats: u64) -> Value {
+    json!({
+        "profile": profile,
+        "mode": mode,
+        "size_mib": size_mib,
+        "repeats": repeats,
+        "seconds": 5,
+        "interval": 0,
+        "data": "random",
+        "row": "all"
+    })
+}
+
+/// Builds a canonical `surface` job options payload matching `validate_options`.
+pub fn surface_options(mode: &str, resume: Option<bool>) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("mode".into(), json!(mode));
+    obj.insert("size_mib".into(), json!("auto"));
+    if let Some(r) = resume {
+        obj.insert("resume".into(), json!(r));
+    }
+    Value::Object(obj)
+}
+
+/// Builds a canonical `recovery` job options payload matching `validate_options`.
+pub fn recovery_options(mode: &str) -> Value {
+    json!({
+        "mode": mode,
+        "size_mib": "auto"
+    })
+}
+
 #[cfg(windows)]
 mod native_io {
     use super::*;

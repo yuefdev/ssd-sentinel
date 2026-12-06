@@ -20,17 +20,12 @@ pub enum Tab {
 
 impl Tab {
     pub fn label(self, en: bool) -> &'static str {
-        match (self, en) {
-            (Tab::Overview, false) => "Genel Bakış",
-            (Tab::Overview, true) => "Overview",
-            (Tab::Optimize, false) => "Optimize Et",
-            (Tab::Optimize, true) => "Optimize",
-            (Tab::Surface, false) => "Yüzey & Hız",
-            (Tab::Surface, true) => "Surface & Bench",
-            (Tab::Recovery, false) => "Veri Kurtarma",
-            (Tab::Recovery, true) => "Data Recovery",
-            (Tab::Smart, false) => "SMART & Günlük",
-            (Tab::Smart, true) => "SMART & Logs",
+        match self {
+            Tab::Overview => crate::i18n::pick(en, "Genel Bakış", "Overview"),
+            Tab::Optimize => crate::i18n::pick(en, "Optimize Et", "Optimize"),
+            Tab::Surface => crate::i18n::pick(en, "Yüzey & Hız", "Surface & Bench"),
+            Tab::Recovery => crate::i18n::pick(en, "Veri Kurtarma", "Data Recovery"),
+            Tab::Smart => crate::i18n::pick(en, "SMART & Günlük", "SMART & Logs"),
         }
     }
 }
@@ -232,7 +227,7 @@ pub fn status_dot_color(status: &str) -> Color32 {
 pub fn active_job(state: &Value) -> bool {
     matches!(
         state["job"]["status"].as_str(),
-        Some("running" | "cancelling")
+        Some("preparing" | "running" | "cancelling")
     )
 }
 

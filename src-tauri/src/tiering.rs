@@ -908,7 +908,8 @@ pub fn analyze_volume_replay(
         "total_reclaimable_bytes": 0,
         "candidates": [],
         "active_moves": active_moves,
-        "summary_tr": "Kayıt modunda canlı klasör taraması kapalıdır; yalnızca disk eşleştirme ve kayıtlı taşımalar gösterilir."
+        "summary_tr": "Kayıt modunda canlı klasör taraması kapalıdır; yalnızca disk eşleştirme ve kayıtlı taşımalar gösterilir.",
+        "summary_en": "Live folder scanning is disabled in replay mode; only drive matching and recorded moves are shown."
     })
 }
 
@@ -1174,33 +1175,60 @@ pub fn analyze_volume_root(
     let total_reclaimable_bytes: u64 = raw_candidates.iter().map(|(_, sz, _)| *sz).sum();
     let candidates: Vec<Value> = raw_candidates.into_iter().map(|(_, _, v)| v).collect();
 
-    let summary_tr = if is_ssd {
+    let (summary_tr, summary_en) = if is_ssd {
         if candidates.is_empty() {
             if state.extreme_fragmented_count > 0 {
-                format!(
-                    "{letter}: üzerinde taşınacak büyük soğuk veri bulunmadı; ancak {} aşırı parçalanmış (>=50 parça) dosya tespit edildi.",
-                    state.extreme_fragmented_count
+                (
+                    format!(
+                        "{letter}: üzerinde taşınacak büyük soğuk veri bulunmadı; ancak {} aşırı parçalanmış (>=50 parça) dosya tespit edildi.",
+                        state.extreme_fragmented_count
+                    ),
+                    format!(
+                        "{letter}: no large cold data found to move; however, {} heavily fragmented (>=50 extents) files were detected.",
+                        state.extreme_fragmented_count
+                    ),
                 )
             } else {
-                format!(
-                    "{letter}: SSD bölümü dengeli görünüyor; öne çıkan büyük soğuk veri bulunmadı."
+                (
+                    format!(
+                        "{letter}: SSD bölümü dengeli görünüyor; öne çıkan büyük soğuk veri bulunmadı."
+                    ),
+                    format!(
+                        "{letter}: SSD volume looks balanced; no notable large cold data found."
+                    ),
                 )
             }
         } else {
             let gb = total_reclaimable_bytes as f64 / (GIB as f64);
-            format!(
-                "{letter}: üzerinde {} soğuk aday bulundu (toplam {gb:.2} GiB geri kazanılabilir); en yüksek parça sayısı: {}.",
-                candidates.len(),
-                state.worst_extents
+            (
+                format!(
+                    "{letter}: üzerinde {} soğuk aday bulundu (toplam {gb:.2} GiB geri kazanılabilir); en yüksek parça sayısı: {}.",
+                    candidates.len(),
+                    state.worst_extents
+                ),
+                format!(
+                    "{letter}: found {} cold candidates ({gb:.2} GiB reclaimable); highest extent count: {}.",
+                    candidates.len(),
+                    state.worst_extents
+                ),
             )
         }
     } else if candidates.is_empty() {
-        format!("{letter}: HDD üzerinde terfi adayı sıcak klasör bulunmadı; HDD Dış-İz Hızlı Yerleşim çalıştırılabilir.")
+        (
+            format!("{letter}: HDD üzerinde terfi adayı sıcak klasör bulunmadı; HDD Dış-İz Hızlı Yerleşim çalıştırılabilir."),
+            format!("{letter}: no hot folder candidates found for promotion on HDD; HDD outer-track placement can be run."),
+        )
     } else {
         let gb = total_reclaimable_bytes as f64 / (GIB as f64);
-        format!(
-            "{letter}: HDD üzerinde {} aktif sıcak aday bulundu (toplam {gb:.2} GiB).",
-            candidates.len()
+        (
+            format!(
+                "{letter}: HDD üzerinde {} aktif sıcak aday bulundu (toplam {gb:.2} GiB).",
+                candidates.len()
+            ),
+            format!(
+                "{letter}: found {} active hot candidates on HDD ({gb:.2} GiB total).",
+                candidates.len()
+            ),
         )
     };
 
@@ -1222,7 +1250,8 @@ pub fn analyze_volume_root(
         "total_reclaimable_bytes": total_reclaimable_bytes,
         "candidates": candidates,
         "active_moves": active_moves,
-        "summary_tr": summary_tr
+        "summary_tr": summary_tr,
+        "summary_en": summary_en
     }))
 }
 

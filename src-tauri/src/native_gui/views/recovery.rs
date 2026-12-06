@@ -6,7 +6,7 @@ use crate::native_gui::{
     views::{active_job, selected_volume, UiAppState, UiCommand},
 };
 use egui::{ColorImage, RichText};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity((input.len() * 3) / 4);
@@ -78,7 +78,7 @@ pub fn show(
                                 kind: "recovery".into(),
                                 disk_id: disk_id.clone(),
                                 letter: letter.clone(),
-                                options: json!({"mode": ui_state.rec_mode}),
+                                options: crate::jobs::recovery_options(&ui_state.rec_mode),
                                 confirmation: String::new(),
                             },
                             en,
@@ -336,4 +336,16 @@ pub fn show(
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn native_gui_recovery_options_pass_validation() {
+        for mode in ["quick", "deep", "apps_only", "dev"] {
+            let opts = crate::jobs::recovery_options(mode);
+            crate::jobs::validate_options("recovery", &opts)
+                .unwrap_or_else(|e| panic!("recovery mode {mode} invalid: {e}"));
+        }
+    }
 }

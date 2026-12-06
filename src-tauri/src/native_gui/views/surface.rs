@@ -7,7 +7,75 @@ use crate::native_gui::{
 };
 use egui::{CornerRadius, Rect, RichText, Sense, Vec2};
 use egui_plot::{Bar, BarChart, Plot};
-use serde_json::{json, Value};
+use serde_json::Value;
+
+pub(crate) fn benchmark_options_for_mode(bench_mode: &str) -> Value {
+    match bench_mode {
+        "sustained" => crate::jobs::benchmark_options("sustained", "both", 1024, 3),
+        "peak" => crate::jobs::benchmark_options("peak", "read", 256, 3),
+        _ => crate::jobs::benchmark_options("standard", "read", 256, 3),
+    }
+}
+
+pub(crate) type BenchRow = (String, Option<f64>, Option<f64>, Option<f64>);
+
+pub(crate) fn extract_benchmark_rows(job: &Value) -> Vec<BenchRow> {
+    if let Some(results) = job["results"].as_array().filter(|a| !a.is_empty()) {
+        return results
+            .iter()
+            .map(|r| {
+                let name = r["row"]["name"]
+                    .as_str()
+                    .or_else(|| r["row"]["id"].as_str())
+                    .unwrap_or("—");
+                let dir = r["direction"].as_str().unwrap_or("");
+                let label = if dir.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{name} ({dir})")
+                };
+                let mb_s = r["best"]["mb_s"].as_f64();
+                let iops = r["best"]["iops"].as_f64();
+                let latency_ms = r["best"]["latency_us"]
+                    .as_f64()
+                    .map(|us| us / 1000.0)
+                    .or_else(|| r["best"]["latency_ms"].as_f64());
+                (label, mb_s, iops, latency_ms)
+            })
+            .collect();
+    }
+    job["rows"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|r| {
+                    let label = r["label"].as_str().unwrap_or("—").to_owned();
+                    let mb_s = r["mb_s"].as_f64();
+                    let iops = r["iops"].as_f64();
+                    let latency_ms = r["latency_ms"].as_f64();
+                    (label, mb_s, iops, latency_ms)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn surface_cell_info<'a>(
+    blk: Option<&'a Value>,
+    p: &Palette,
+) -> (&'a str, egui::Color32, Option<f64>) {
+    let st = blk
+        .and_then(|b| b["status"].as_str())
+        .unwrap_or("unscanned");
+    let fill = match st {
+        "fast" | "normal" | "ok" | "repaired" | "healed" => p.ok,
+        "slow" | "weak" | "warning" | "relocated" => p.warn,
+        "bad" | "error" | "quarantined" | "dead" => p.crit,
+        _ => p.card_alt,
+    };
+    let ms = blk.and_then(|b| b["latency_ms"].as_f64().or_else(|| b["ms"].as_f64()));
+    (st, fill, ms)
+}
 
 pub fn show(
     ui: &mut egui::Ui,
@@ -46,13 +114,7 @@ pub fn show(
                     .clicked()
                 {
                     if let Some(ref letter) = vol {
-                        let opts = match ui_state.bench_mode.as_str() {
-                            "sustained" => {
-                                json!({"profile": "sustained", "mode": "both", "size_mib": 1024})
-                            }
-                            "peak" => json!({"profile": "peak", "mode": "read", "size_mib": 256}),
-                            _ => json!({"profile": "standard", "mode": "read", "size_mib": 256}),
-                        };
+                        let opts = benchmark_options_for_mode(&ui_state.bench_mode);
                         ui_state.modal = Some(PendingManifest::job(
                             disk,
                             JobRequest {
@@ -88,7 +150,7 @@ pub fn show(
             ui_state.bench_jobs.as_array().and_then(|a| a.first())
         };
         if let Some(bj) = active_bench {
-            let rows = bj["rows"].as_array().cloned().unwrap_or_default();
+            let rows = extract_benchmark_rows(bj);
             if !rows.is_empty() {
                 ui.add_space(8.0);
                 ui.columns(2, |cols| {
@@ -106,29 +168,20 @@ pub fn show(
                             ui.label(RichText::new("IOPS").strong().size(12.0));
                             ui.label(RichText::new("Lat (ms)").strong().size(12.0));
                             ui.end_row();
-                            for r in &rows {
-                                ui.label(r["label"].as_str().unwrap_or("—"));
-                                ui.label(
-                                    r["mb_s"].as_f64().map_or("—".into(), |v| format!("{v:.1}")),
-                                );
-                                ui.label(
-                                    r["iops"].as_f64().map_or("—".into(), |v| format!("{v:.0}")),
-                                );
-                                ui.label(
-                                    r["latency_ms"]
-                                        .as_f64()
-                                        .map_or("—".into(), |v| format!("{v:.2}")),
-                                );
+                            for (label, mb_s, iops, latency_ms) in &rows {
+                                ui.label(label.as_str());
+                                ui.label(mb_s.map_or("—".into(), |v| format!("{v:.1}")));
+                                ui.label(iops.map_or("—".into(), |v| format!("{v:.0}")));
+                                ui.label(latency_ms.map_or("—".into(), |v| format!("{v:.2}")));
                                 ui.end_row();
                             }
                         });
                     let bars: Vec<Bar> = rows
                         .iter()
                         .enumerate()
-                        .filter_map(|(i, r)| {
-                            let mb = r["mb_s"].as_f64()?;
-                            let lbl = r["label"].as_str().unwrap_or("").to_owned();
-                            Some(Bar::new(i as f64, mb).name(lbl))
+                        .filter_map(|(i, (label, mb_s, _, _))| {
+                            let mb = (*mb_s)?;
+                            Some(Bar::new(i as f64, mb).name(label.clone()))
                         })
                         .collect();
                     Plot::new("bench_bar_plot")
@@ -171,7 +224,7 @@ pub fn show(
                                 kind: "surface".into(),
                                 disk_id: disk_id.clone(),
                                 letter: letter.clone(),
-                                options: json!({"mode": ui_state.surface_mode}),
+                                options: crate::jobs::surface_options(&ui_state.surface_mode, None),
                                 confirmation: String::new(),
                             },
                             en,
@@ -263,21 +316,11 @@ pub fn show(
                 let y = rect.top() + r as f32 * (cell + gap);
                 let crect = Rect::from_min_size(egui::pos2(x, y), Vec2::splat(cell));
                 let blk = blocks.get(idx);
-                let st = blk
-                    .and_then(|b| b["status"].as_str())
-                    .unwrap_or("unscanned");
-                let fill = match st {
-                    "ok" | "repaired" | "healed" => p.ok,
-                    "slow" | "weak" | "relocated" => p.warn,
-                    "bad" | "error" | "quarantined" | "dead" => p.crit,
-                    _ => p.card_alt,
-                };
+                let (st, fill, lat_ms) = surface_cell_info(blk, p);
                 painter.rect_filled(crect, CornerRadius::same(3), fill);
                 if let Some(pos) = pointer {
                     if crect.contains(pos) {
-                        let ms = blk
-                            .and_then(|b| b["ms"].as_f64())
-                            .map_or("—".into(), |m| format!("{m:.2} ms"));
+                        let ms = lat_ms.map_or("—".into(), |m| format!("{m:.2} ms"));
                         hovered_tip = Some(format!("Zone #{idx}: {st} · {ms}"));
                     }
                 }
@@ -287,4 +330,81 @@ pub fn show(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn native_gui_benchmark_and_surface_options_pass_validation() {
+        for mode in ["standard", "peak", "sustained"] {
+            let opts = benchmark_options_for_mode(mode);
+            crate::jobs::validate_options("benchmark", &opts)
+                .unwrap_or_else(|e| panic!("benchmark mode {mode} invalid: {e}"));
+        }
+        for mode in [
+            "read_scan",
+            "physical_scan",
+            "data_refresh",
+            "targeted_repair",
+        ] {
+            let opts = crate::jobs::surface_options(mode, None);
+            crate::jobs::validate_options("surface", &opts)
+                .unwrap_or_else(|e| panic!("surface mode {mode} invalid: {e}"));
+        }
+    }
+
+    #[test]
+    fn extract_benchmark_rows_reads_results_and_legacy_rows() {
+        let job = json!({
+            "results": [{
+                "row": { "id": "SEQ1MiB-Q8T1", "name": "SEQ1MiB Q8T1" },
+                "direction": "read",
+                "best": { "mb_s": 3500.0, "iops": 3500.0, "latency_us": 285.0 }
+            }]
+        });
+        let rows = extract_benchmark_rows(&job);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "SEQ1MiB Q8T1 (read)");
+        assert_eq!(rows[0].1, Some(3500.0));
+        assert_eq!(rows[0].2, Some(3500.0));
+        assert!((rows[0].3.unwrap() - 0.285).abs() < 1e-9);
+
+        let legacy = json!({
+            "rows": [{ "label": "Legacy", "mb_s": 500.0, "iops": 12000.0, "latency_ms": 1.25 }]
+        });
+        let legacy_rows = extract_benchmark_rows(&legacy);
+        assert_eq!(legacy_rows.len(), 1);
+        assert_eq!(legacy_rows[0].0, "Legacy");
+        assert_eq!(legacy_rows[0].3, Some(1.25));
+    }
+
+    #[test]
+    fn surface_cell_info_maps_statuses_and_latency_ms() {
+        let p = Palette::dark();
+        for status in ["fast", "normal", "ok", "repaired", "healed"] {
+            let blk = json!({ "status": status, "latency_ms": 2.4 });
+            let (st, fill, ms) = surface_cell_info(Some(&blk), &p);
+            assert_eq!(st, status);
+            assert_eq!(fill, p.ok);
+            assert_eq!(ms, Some(2.4));
+        }
+        for status in ["slow", "weak", "warning", "relocated"] {
+            let blk = json!({ "status": status, "latency_ms": 42.0 });
+            let (_, fill, _) = surface_cell_info(Some(&blk), &p);
+            assert_eq!(fill, p.warn);
+        }
+        for status in ["bad", "error", "quarantined", "dead"] {
+            let blk = json!({ "status": status, "ms": 120.5 });
+            let (_, fill, ms) = surface_cell_info(Some(&blk), &p);
+            assert_eq!(fill, p.crit);
+            assert_eq!(ms, Some(120.5));
+        }
+        let (st, fill, ms) = surface_cell_info(None, &p);
+        assert_eq!(st, "unscanned");
+        assert_eq!(fill, p.card_alt);
+        assert_eq!(ms, None);
+    }
 }

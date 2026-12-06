@@ -2227,7 +2227,21 @@ pub fn discover_smartctl() -> PathBuf {
     {
         crate::platform_linux::discover_smartctl()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        if let Some(sibling) = std::env::current_exe().ok().and_then(|exe| {
+            exe.parent().map(|dir| {
+                let raw = dir.join("smartmontools/bin/smartctl.exe");
+                PathBuf::from(raw.to_string_lossy().trim_start_matches("\\\\?\\"))
+            })
+        }) {
+            if sibling.is_file() {
+                return sibling;
+            }
+        }
+        system_executable("smartctl.exe")
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         system_executable("smartctl.exe")
     }

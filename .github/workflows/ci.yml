@@ -188,6 +188,11 @@ jobs:
         run: |
           ./src-tauri/target/release/ssd-sentinel --version
           ./src-tauri/target/release/ssd-sentinel --cli status --snapshot-dir src-tauri/tests/fixtures --json >/dev/null
+          set +e
+          ./src-tauri/target/release/ssd-sentinel --cli bench / --snapshot-dir=src-tauri/tests/fixtures >/dev/null 2>&1
+          rc=$?
+          set -e
+          test "$rc" -eq 2
 
       - name: Verify Linux packaging scripts and build .deb package
         run: |

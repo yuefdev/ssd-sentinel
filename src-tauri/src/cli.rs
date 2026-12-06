@@ -11,37 +11,106 @@ use std::{
 
 static REPLAY_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn default_cli_data_dir(snapshot_dir: Option<&PathBuf>) -> PathBuf {
+struct EphemeralWriteUnlock<'a> {
+    core: &'a Core,
+    prev: bool,
+}
+
+impl<'a> EphemeralWriteUnlock<'a> {
+    fn acquire(core: &'a Core) -> Self {
+        let prev = core.read_only_guard.swap(false, Ordering::SeqCst);
+        Self { core, prev }
+    }
+}
+
+impl Drop for EphemeralWriteUnlock<'_> {
+    fn drop(&mut self) {
+        self.core.read_only_guard.store(self.prev, Ordering::SeqCst);
+    }
+}
+
+fn cli_exe_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|p| {
+        p.parent().map(|d| {
+            #[cfg(windows)]
+            {
+                PathBuf::from(d.to_string_lossy().trim_start_matches("\\\\?\\"))
+            }
+            #[cfg(not(windows))]
+            {
+                d.to_path_buf()
+            }
+        })
+    })
+}
+
+fn resolve_cli_data_dir(
+    snapshot_dir: Option<&PathBuf>,
+    explicit_data_dir: Option<PathBuf>,
+    portable_flag: bool,
+) -> (PathBuf, bool, bool) {
+    let exe_dir = cli_exe_dir();
+    let env_portable = std::env::var("SSD_SENTINEL_PORTABLE")
+        .ok()
+        .is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        });
+    let marker = exe_dir
+        .as_deref()
+        .is_some_and(|d| d.join("portable.txt").is_file() || d.join("portable").is_file());
+    let is_portable = portable_flag || env_portable || marker;
+
+    if let Some(dir) = explicit_data_dir {
+        return (dir, false, is_portable);
+    }
     if snapshot_dir.is_some() {
         let seq = REPLAY_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        return std::env::temp_dir().join(format!(
+        let dir = std::env::temp_dir().join(format!(
             "ssd-sentinel-cli-replay-{}-{seq}",
             std::process::id()
         ));
+        return (dir, true, false);
     }
-    std::env::var_os("XDG_DATA_HOME")
+    if is_portable {
+        if let Some(dir) = exe_dir {
+            return (dir.join("data"), false, true);
+        }
+    }
+    #[cfg(windows)]
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .map(|base| base.join("com.ssdsentinel.desktop"))
+        .unwrap_or_else(|| std::env::temp_dir().join("ssd-sentinel"));
+    #[cfg(not(windows))]
+    let dir = std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .unwrap_or_else(std::env::temp_dir)
-        .join("ssd-sentinel")
+        .join("ssd-sentinel");
+    (dir, false, false)
 }
 
 fn build_core(
     snapshot_dir: Option<PathBuf>,
+    explicit_data_dir: Option<PathBuf>,
+    explicit_smartctl: Option<PathBuf>,
+    portable_flag: bool,
 ) -> Result<(std::sync::Arc<Core>, Option<PathBuf>), String> {
-    let cleanup = snapshot_dir
-        .as_ref()
-        .map(|_| default_cli_data_dir(snapshot_dir.as_ref()));
-    let data_dir = cleanup
-        .clone()
-        .unwrap_or_else(|| default_cli_data_dir(None));
+    let (data_dir, should_cleanup, is_portable) =
+        resolve_cli_data_dir(snapshot_dir.as_ref(), explicit_data_dir, portable_flag);
+    let cleanup = should_cleanup.then(|| data_dir.clone());
     fs::create_dir_all(&data_dir).map_err(|e| format!("data_dir: {e}"))?;
     let core = Core::new(Config {
-        smartctl: platform::discover_smartctl(),
+        smartctl: explicit_smartctl.unwrap_or_else(platform::discover_smartctl),
         data_dir,
         snapshot_dir,
     })?;
+    core.set_portable(is_portable);
     let _ = core.refresh_now();
     Ok((core, cleanup))
 }
@@ -74,7 +143,10 @@ fn positional_args(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < args.len() {
-        if matches!(args[i].as_str(), "--snapshot-dir" | "--size-mib") {
+        if matches!(
+            args[i].as_str(),
+            "--snapshot-dir" | "--size-mib" | "--data-dir" | "--smartctl"
+        ) {
             if args.get(i + 1).is_some_and(|v| !v.starts_with("--")) {
                 i += 2;
             } else {
@@ -114,13 +186,13 @@ GUI OPTIONS:
     --minimized               Start hidden if a system tray watcher is available
 
 CLI SUBCOMMANDS:
-    status [--json] [--snapshot-dir <DIR>]
+    status [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
     perf   [--json]
-    smart  <DISK_ID> [--json] [--snapshot-dir <DIR>]
-    bench  <MOUNT_OR_LETTER> [--size-mib <N>] [--confirm] [--json]
+    smart  <DISK_ID> [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
+    bench  <MOUNT_OR_LETTER> [--size-mib <N>] [--confirm] [--json] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
     dev    <PATH> [--json]
-    tier   <DISK_ID> <MOUNT_OR_LETTER> [--json]
-    report <OUT_HTML_OR_JSON> [--redact] [--snapshot-dir <DIR>]",
+    tier   <DISK_ID> <MOUNT_OR_LETTER> [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
+    report <OUT_HTML_OR_JSON> [--redact] [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -134,7 +206,22 @@ pub fn run(args: &[String]) -> i32 {
     let json_mode = has_flag(args, "--json");
     let redact = has_flag(args, "--redact");
     let confirm = has_flag(args, "--confirm");
+    let portable_flag = has_flag(args, "--portable");
     let snap = match find_flag_value(args, "--snapshot-dir") {
+        Ok(s) => s.map(PathBuf::from),
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let explicit_data_dir = match find_flag_value(args, "--data-dir") {
+        Ok(s) => s.map(PathBuf::from),
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let explicit_smartctl = match find_flag_value(args, "--smartctl") {
         Ok(s) => s.map(PathBuf::from),
         Err(e) => {
             eprintln!("{e}");
@@ -221,13 +308,14 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
         "status" | "smart" | "report" | "tier" | "bench" => {
-            let (core, cleanup) = match build_core(snap) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    eprintln!("{e}");
-                    return 1;
-                }
-            };
+            let (core, cleanup) =
+                match build_core(snap, explicit_data_dir, explicit_smartctl, portable_flag) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return 1;
+                    }
+                };
             temp_cleanup = cleanup;
             let state = core.state();
 
@@ -335,13 +423,19 @@ pub fn run(args: &[String]) -> i32 {
                                         serde_json::to_string_pretty(&v).unwrap_or_default()
                                     );
                                 } else {
-                                    println!(
-                                        "{}",
+                                    let summary = if core.is_en() {
+                                        v["summary_en"]
+                                            .as_str()
+                                            .or_else(|| v["summary"].as_str())
+                                            .or_else(|| v["summary_tr"].as_str())
+                                    } else {
                                         v["summary_tr"]
                                             .as_str()
                                             .or_else(|| v["summary"].as_str())
-                                            .unwrap_or("OK")
-                                    );
+                                            .or_else(|| v["summary_en"].as_str())
+                                    }
+                                    .unwrap_or("OK");
+                                    println!("{summary}");
                                     println!("Reclaimable: {} bytes", v["total_reclaimable_bytes"]);
                                 }
                             }
@@ -380,13 +474,15 @@ pub fn run(args: &[String]) -> i32 {
                                 eprintln!("No disk owns mount {mount}");
                                 code = 1;
                             } else {
-                                let _ = core.set_preferences(false, None, None, Some(false));
+                                let _unlock = EphemeralWriteUnlock::acquire(&core);
                                 let conf = format!("benchmark:{disk_id}:{mount}");
                                 match core.start_job(JobRequest {
                                     kind: "benchmark".into(),
                                     disk_id,
                                     letter: mount.clone(),
-                                    options: json!({"profile": "standard", "mode": "read", "size_mib": size_mib}),
+                                    options: crate::jobs::benchmark_options(
+                                        "standard", "read", size_mib, 1,
+                                    ),
                                     confirmation: conf,
                                 }) {
                                     Ok(_) => loop {
@@ -469,6 +565,108 @@ mod tests {
 
         let dangling = vecs(&["status", "--snapshot-dir", "--json"]);
         assert!(find_flag_value(&dangling, "--snapshot-dir").is_err());
+
+        let extra_space = vecs(&[
+            "status",
+            "--data-dir",
+            "/tmp/data-out",
+            "--smartctl",
+            "/usr/sbin/smartctl",
+            "--portable",
+            "--json",
+        ]);
+        assert_eq!(
+            find_flag_value(&extra_space, "--data-dir")
+                .unwrap()
+                .as_deref(),
+            Some("/tmp/data-out")
+        );
+        assert_eq!(
+            find_flag_value(&extra_space, "--smartctl")
+                .unwrap()
+                .as_deref(),
+            Some("/usr/sbin/smartctl")
+        );
+        assert!(has_flag(&extra_space, "--portable"));
+        assert_eq!(positional_args(&extra_space), vec!["status"]);
+
+        let extra_eq = vecs(&[
+            "bench",
+            "/mnt/nvme",
+            "--data-dir=/tmp/data-eq",
+            "--smartctl=/bin/smartctl",
+            "--confirm",
+        ]);
+        assert_eq!(
+            find_flag_value(&extra_eq, "--data-dir").unwrap().as_deref(),
+            Some("/tmp/data-eq")
+        );
+        assert_eq!(
+            find_flag_value(&extra_eq, "--smartctl").unwrap().as_deref(),
+            Some("/bin/smartctl")
+        );
+        assert_eq!(positional_args(&extra_eq), vec!["bench", "/mnt/nvme"]);
+    }
+
+    #[test]
+    fn cli_benchmark_options_and_ephemeral_unlock_preserve_preferences() {
+        let opts = crate::jobs::benchmark_options("standard", "read", 256, 1);
+        crate::jobs::validate_options("benchmark", &opts).unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let prefs_path = tmp.path().join("preferences.json");
+        let original_prefs = r#"{"read_only_guard":true,"minimise_to_tray":true}"#;
+        fs::write(&prefs_path, original_prefs).unwrap();
+
+        let core = Core::new(Config {
+            smartctl: PathBuf::from("smartctl"),
+            data_dir: tmp.path().to_path_buf(),
+            snapshot_dir: Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")),
+        })
+        .unwrap();
+        assert!(core.read_only_guard.load(Ordering::SeqCst));
+        {
+            let _unlock = EphemeralWriteUnlock::acquire(&core);
+            assert!(!core.read_only_guard.load(Ordering::SeqCst));
+        }
+        assert!(core.read_only_guard.load(Ordering::SeqCst));
+        assert_eq!(fs::read_to_string(&prefs_path).unwrap(), original_prefs);
+        core.shutdown();
+
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let fixtures_str = fixtures.to_string_lossy().into_owned();
+        let bench_args = vecs(&[
+            "bench",
+            "/",
+            &format!("--snapshot-dir={fixtures_str}"),
+            &format!("--data-dir={}", tmp.path().to_string_lossy()),
+            "--confirm",
+        ]);
+        assert_ne!(run(&bench_args), 0);
+        assert_eq!(fs::read_to_string(&prefs_path).unwrap(), original_prefs);
+    }
+
+    #[test]
+    fn tier_replay_emits_both_summary_tr_and_summary_en() {
+        let disk: crate::model::Disk = serde_json::from_value(json!({
+            "id": "disk-0",
+            "stable_identity": true,
+            "device": "/dev/sda",
+            "device_type": "ata",
+            "model": "Demo SSD",
+            "type": "SSD",
+            "metrics": {},
+            "health": { "status": "ok", "explanation": "ok" },
+            "smart": [],
+            "alerts": [],
+            "capabilities": {},
+            "nvme_eui64": [],
+            "volumes": [{ "letter": "/", "size_bytes": 1000_u64, "free_bytes": 500_u64 }]
+        }))
+        .unwrap();
+        let res = tiering::analyze_volume_replay(std::slice::from_ref(&disk), &disk, "/", &[]);
+        assert!(res["summary_tr"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(res["summary_en"].as_str().is_some_and(|s| !s.is_empty()));
     }
 
     #[test]

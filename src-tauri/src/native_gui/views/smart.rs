@@ -7,6 +7,19 @@ use crate::native_gui::{
 use egui::{Color32, RichText};
 use serde_json::Value;
 
+pub(crate) fn format_event_row(ev: &Value) -> String {
+    let ts = ev["time"]
+        .as_str()
+        .or_else(|| ev["created_at"].as_str())
+        .unwrap_or("");
+    let msg = ev["message"]
+        .as_str()
+        .or_else(|| ev["detail"].as_str())
+        .or_else(|| ev["title"].as_str())
+        .unwrap_or("");
+    format!("{ts} · {msg}")
+}
+
 pub fn show(
     ui: &mut egui::Ui,
     state: &Value,
@@ -108,16 +121,9 @@ pub fn show(
             ui.separator();
             for ev in ui_state.events.as_array().into_iter().flatten().take(12) {
                 ui.label(
-                    RichText::new(format!(
-                        "{} · {}",
-                        ev["created_at"].as_str().unwrap_or(""),
-                        ev["detail"]
-                            .as_str()
-                            .or_else(|| ev["title"].as_str())
-                            .unwrap_or("")
-                    ))
-                    .size(11.5)
-                    .color(p.muted),
+                    RichText::new(format_event_row(ev))
+                        .size(11.5)
+                        .color(p.muted),
                 );
             }
         });
@@ -155,4 +161,31 @@ pub fn show(
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn format_event_row_reads_store_and_legacy_fields() {
+        let store_ev = json!({
+            "time": "2026-12-06T08:00:00Z",
+            "message": "NVMe temperature normalized"
+        });
+        assert_eq!(
+            format_event_row(&store_ev),
+            "2026-12-06T08:00:00Z · NVMe temperature normalized"
+        );
+
+        let legacy_ev = json!({
+            "created_at": "2026-12-05",
+            "detail": "Pending sector alert"
+        });
+        assert_eq!(
+            format_event_row(&legacy_ev),
+            "2026-12-05 · Pending sector alert"
+        );
+    }
 }

@@ -58,7 +58,10 @@ pub fn show(
                 ui.horizontal(|ui| {
                     ui.heading(RichText::new(model).strong());
                     theme::badge(ui, kind, p.accent);
-                    if let Some(sched) = disk["optimization"]["io_scheduler"].as_str() {
+                    if let Some(sched) = disk["optimization"]["io_scheduler"]["current"]
+                        .as_str()
+                        .or_else(|| disk["optimization"]["io_scheduler"].as_str())
+                    {
                         theme::badge(ui, &format!("I/O: {sched}"), p.muted);
                     }
                 });

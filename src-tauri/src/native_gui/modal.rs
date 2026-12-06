@@ -51,29 +51,44 @@ impl PendingManifest {
         let serial = disk["serial"].as_str().unwrap_or("—");
         let token = format!("{action}:{disk_id}");
         let mut rows = vec![
-            (theme_label(en, "Disk", "Drive"), model.to_owned()),
-            (theme_label(en, "Seri", "Serial"), serial.to_owned()),
-            (theme_label(en, "İşlem", "Operation"), action.to_owned()),
+            (
+                crate::i18n::pick(en, "Disk", "Drive").to_owned(),
+                model.to_owned(),
+            ),
+            (
+                crate::i18n::pick(en, "Seri", "Serial").to_owned(),
+                serial.to_owned(),
+            ),
+            (
+                crate::i18n::pick(en, "İşlem", "Operation").to_owned(),
+                action.to_owned(),
+            ),
         ];
         if let Some(ref l) = letter {
-            rows.push((theme_label(en, "Bölüm", "Volume"), theme::fmt_volume(l)));
+            rows.push((
+                crate::i18n::pick(en, "Bölüm", "Volume").to_owned(),
+                theme::fmt_volume(l),
+            ));
         }
         Self {
-            title: theme_label(en, "Donanım İşlemi Onayı", "Confirm Hardware Action"),
+            title: crate::i18n::pick(en, "Donanım İşlemi Onayı", "Confirm Hardware Action")
+                .to_owned(),
             subtitle: format!("Token: {token}"),
             rows,
             warning: if action == "retrim" {
-                theme_label(
+                crate::i18n::pick(
                     en,
                     "Kullanılmayan dosya sistemi bloklarına TRIM / fstrim gönderilir; mevcut verilere dokunulmaz.",
                     "Dispatches TRIM / fstrim to unused filesystem blocks without touching live files.",
                 )
+                .to_owned()
             } else {
-                theme_label(
+                crate::i18n::pick(
                     en,
                     "Bu komut doğrudan fiziksel diskin SMART denetleyicisine gönderilecektir.",
                     "This command is sent directly to the drive's SMART controller.",
                 )
+                .to_owned()
             },
             required_token: token.clone(),
             typed_input: String::new(),
@@ -90,22 +105,37 @@ impl PendingManifest {
     pub fn optimize(disk: &Value, action: &str, target: &str, value: &str, en: bool) -> Self {
         let token = format!("optimize:{action}:{target}");
         Self {
-            title: theme_label(en, "Sistem Optimizasyon Bildirimi", "Dry-Run Execution Manifest"),
+            title: crate::i18n::pick(
+                en,
+                "Sistem Optimizasyon Bildirimi",
+                "Dry-Run Execution Manifest",
+            )
+            .to_owned(),
             subtitle: format!("{action} -> {target}"),
             rows: vec![
                 (
-                    theme_label(en, "Disk", "Drive"),
+                    crate::i18n::pick(en, "Disk", "Drive").to_owned(),
                     disk["model"].as_str().unwrap_or("System").to_owned(),
                 ),
-                (theme_label(en, "Eylem", "Action"), action.to_owned()),
-                (theme_label(en, "Hedef", "Target"), target.to_owned()),
-                (theme_label(en, "Değer", "Value"), value.to_owned()),
+                (
+                    crate::i18n::pick(en, "Eylem", "Action").to_owned(),
+                    action.to_owned(),
+                ),
+                (
+                    crate::i18n::pick(en, "Hedef", "Target").to_owned(),
+                    target.to_owned(),
+                ),
+                (
+                    crate::i18n::pick(en, "Değer", "Value").to_owned(),
+                    value.to_owned(),
+                ),
             ],
-            warning: theme_label(
+            warning: crate::i18n::pick(
                 en,
                 "Değişiklik öncesi geri alma kaydı SQLite veritabanına yazılır (Read-Only Guard kapalı olmalıdır).",
                 "A rollback state is saved before applying changes (requires Read-Only Guard unlocked).",
-            ),
+            )
+            .to_owned(),
             required_token: token.clone(),
             typed_input: String::new(),
             fast_confirm: true,
@@ -127,19 +157,20 @@ impl PendingManifest {
         req.confirmation = token.clone();
         let is_destructive = crate::core::Core::is_mutating_job(&req.kind, &req.options);
         Self {
-            title: theme_label(
+            title: crate::i18n::pick(
                 en,
                 "Disk Görevi Yürütme Bildirimi",
                 "Disk Job Execution Manifest",
-            ),
+            )
+            .to_owned(),
             subtitle: format!("{} · {}", req.kind, theme::fmt_volume(&req.letter)),
             rows: vec![
                 (
-                    theme_label(en, "Disk", "Drive"),
+                    crate::i18n::pick(en, "Disk", "Drive").to_owned(),
                     disk["model"].as_str().unwrap_or("Disk").to_owned(),
                 ),
                 (
-                    theme_label(en, "Aygıt / Seri", "Device / Serial"),
+                    crate::i18n::pick(en, "Aygıt / Seri", "Device / Serial").to_owned(),
                     format!(
                         "{} · {}",
                         disk["device"].as_str().unwrap_or("—"),
@@ -147,26 +178,28 @@ impl PendingManifest {
                     ),
                 ),
                 (
-                    theme_label(en, "Bölüm", "Mount / Volume"),
+                    crate::i18n::pick(en, "Bölüm", "Mount / Volume").to_owned(),
                     theme::fmt_volume(&req.letter),
                 ),
                 (
-                    theme_label(en, "Görev", "Job"),
+                    crate::i18n::pick(en, "Görev", "Job").to_owned(),
                     format!("{} ({mode})", req.kind),
                 ),
             ],
             warning: if is_destructive {
-                theme_label(
+                crate::i18n::pick(
                     en,
                     "Bu görev diske geçici test/onarım verisi yazar. Devam etmek için aşağıdaki onay kodunu doğrulayın.",
                     "This job performs bounded writes/repairs on the target storage. Verify the confirmation token below to proceed.",
                 )
+                .to_owned()
             } else {
-                theme_label(
+                crate::i18n::pick(
                     en,
                     "Salt-okunur teşhis/kurtarma görevi başlatılacaktır.",
                     "A read-only diagnostic/recovery job will run.",
                 )
+                .to_owned()
             },
             required_token: token,
             typed_input: String::new(),
@@ -174,10 +207,6 @@ impl PendingManifest {
             action: ConfirmedAction::StartJob(req),
         }
     }
-}
-
-fn theme_label(en: bool, tr: &str, en_s: &str) -> String {
-    if en { en_s } else { tr }.to_owned()
 }
 
 pub enum ModalOutcome {
@@ -228,6 +257,10 @@ pub fn show_manifest_modal(
                 }
                 ConfirmedAction::DiskAction { action, .. } => {
                     action != "logs" && read_only_guard
+                }
+                ConfirmedAction::Optimize(req) => {
+                    !matches!(req.action.as_str(), "query_op_bounds" | "autostart")
+                        && read_only_guard
                 }
                 _ => read_only_guard,
             };

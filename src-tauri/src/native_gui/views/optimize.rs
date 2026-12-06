@@ -9,6 +9,70 @@ use crate::native_gui::{
 use egui::RichText;
 use serde_json::{json, Value};
 
+pub(crate) fn read_disk_optimization_state(
+    state: &Value,
+    disk: &Value,
+) -> (bool, bool, String, Vec<String>) {
+    let opt = &disk["optimization"];
+    let wc = opt["write_cache"]["enabled"]
+        .as_bool()
+        .or_else(|| opt["write_cache"].as_bool())
+        .unwrap_or(false);
+    let fstrim_on = state["windows"]["system_tuning"]["fstrim_timer_enabled"]
+        .as_bool()
+        .or_else(|| state["windows"]["trim_enabled"].as_bool())
+        .or_else(|| opt["trim_timer"].as_bool())
+        .unwrap_or(false);
+    let cur_sched = opt["io_scheduler"]["current"]
+        .as_str()
+        .or_else(|| opt["io_scheduler"].as_str())
+        .unwrap_or("none")
+        .to_owned();
+    let avail_scheds: Vec<String> = opt["io_scheduler"]["available"]
+        .as_array()
+        .or_else(|| opt["available_schedulers"].as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| {
+            vec![
+                "none".into(),
+                "mq-deadline".into(),
+                "bfq".into(),
+                "kyber".into(),
+            ]
+        });
+    (wc, fstrim_on, cur_sched, avail_scheds)
+}
+
+pub(crate) fn ntfs_trim_action(fstrim_on: bool, state: &Value) -> Option<&'static str> {
+    if !fstrim_on {
+        return Some("enable");
+    }
+    let has_rollback = state["optimizations"].as_array().is_some_and(|arr| {
+        arr.iter()
+            .any(|o| o["key"].as_str() == Some("ntfs_trim:system"))
+    });
+    has_rollback.then_some("rollback")
+}
+
+pub(crate) fn tier_summary_text(analysis: &Value, en: bool) -> Option<&str> {
+    if en {
+        analysis["summary_en"]
+            .as_str()
+            .or_else(|| analysis["summary"].as_str())
+            .or_else(|| analysis["summary_tr"].as_str())
+    } else {
+        analysis["summary_tr"]
+            .as_str()
+            .or_else(|| analysis["summary"].as_str())
+            .or_else(|| analysis["summary_en"].as_str())
+    }
+}
+
 pub fn show(
     ui: &mut egui::Ui,
     state: &Value,
@@ -102,25 +166,7 @@ pub fn show(
         });
 
         ui.add_space(8.0);
-        let opt = &disk["optimization"];
-        let wc = opt["write_cache"].as_bool().unwrap_or(false);
-        let fstrim_on = opt["trim_timer"].as_bool().unwrap_or(false);
-        let cur_sched = opt["io_scheduler"].as_str().unwrap_or("none");
-        let avail_scheds: Vec<String> = opt["available_schedulers"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_else(|| {
-                vec![
-                    "none".into(),
-                    "mq-deadline".into(),
-                    "bfq".into(),
-                    "kyber".into(),
-                ]
-            });
+        let (wc, fstrim_on, cur_sched, avail_scheds) = read_disk_optimization_state(state, disk);
 
         ui.columns(2, |cols| {
             theme::card_frame(p)
@@ -152,20 +198,23 @@ pub fn show(
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("systemd fstrim.timer").strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let next_val = if fstrim_on { "disable" } else { "enable" };
-                            let btn = if fstrim_on {
-                                pick(en, "Kapat", "Disable")
+                            if let Some(next_val) = ntfs_trim_action(fstrim_on, state) {
+                                let btn = if next_val == "rollback" {
+                                    pick(en, "Geri Al", "Rollback")
+                                } else {
+                                    pick(en, "Aç", "Enable")
+                                };
+                                if ui.button(btn).clicked() {
+                                    ui_state.modal = Some(PendingManifest::optimize(
+                                        disk,
+                                        "ntfs_trim",
+                                        "system",
+                                        next_val,
+                                        en,
+                                    ));
+                                }
                             } else {
-                                pick(en, "Aç", "Enable")
-                            };
-                            if ui.button(btn).clicked() {
-                                ui_state.modal = Some(PendingManifest::optimize(
-                                    disk,
-                                    "ntfs_trim",
-                                    "system",
-                                    next_val,
-                                    en,
-                                ));
+                                theme::badge(ui, pick(en, "Etkin", "Active"), p.ok);
                             }
                         });
                     });
@@ -175,10 +224,10 @@ pub fn show(
                             RichText::new(pick(en, "Zamanlayıcı (I/O Scheduler)", "I/O Scheduler"))
                                 .strong(),
                         );
-                        ui.label(RichText::new(cur_sched).color(p.accent).monospace());
+                        ui.label(RichText::new(&cur_sched).color(p.accent).monospace());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             for s in &avail_scheds {
-                                if s != cur_sched && ui.small_button(s).clicked() {
+                                if *s != cur_sched && ui.small_button(s).clicked() {
                                     ui_state.modal = Some(PendingManifest::optimize(
                                         disk,
                                         "io_scheduler",
@@ -203,7 +252,7 @@ pub fn show(
                                     disk,
                                     "pcie_aspm",
                                     "system",
-                                    "performance",
+                                    "off",
                                     en,
                                 ));
                             }
@@ -212,7 +261,7 @@ pub fn show(
                                     disk,
                                     "pcie_aspm",
                                     "system",
-                                    "default",
+                                    "moderate",
                                     en,
                                 ));
                             }
@@ -234,7 +283,7 @@ pub fn show(
                                     disk,
                                     "hibernation",
                                     "system",
-                                    "disable",
+                                    "off",
                                     en,
                                 ));
                             }
@@ -243,7 +292,7 @@ pub fn show(
                                     disk,
                                     "hibernation",
                                     "system",
-                                    "enable",
+                                    "on",
                                     en,
                                 ));
                             }
@@ -325,7 +374,7 @@ pub fn show(
                 });
             });
             ui.add_space(6.0);
-            if let Some(sum) = ui_state.tier_analysis["summary_tr"].as_str().or_else(|| ui_state.tier_analysis["summary"].as_str()) {
+            if let Some(sum) = tier_summary_text(&ui_state.tier_analysis, en) {
                 ui.label(RichText::new(sum).size(12.0).color(p.muted));
             }
             let companion_letter = ui_state.tier_analysis["companion"]["letter"].as_str().map(str::to_owned);
@@ -466,4 +515,56 @@ pub fn show(
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_disk_optimization_state_parses_nested_fields() {
+        let state = json!({
+            "windows": {
+                "system_tuning": {
+                    "fstrim_timer_enabled": true
+                }
+            }
+        });
+        let disk = json!({
+            "optimization": {
+                "write_cache": { "enabled": true, "changeable": true },
+                "io_scheduler": {
+                    "current": "mq-deadline",
+                    "available": ["none", "mq-deadline", "kyber"]
+                }
+            }
+        });
+        let (wc, fstrim_on, cur_sched, avail) = read_disk_optimization_state(&state, &disk);
+        assert!(wc);
+        assert!(fstrim_on);
+        assert_eq!(cur_sched, "mq-deadline");
+        assert_eq!(avail, vec!["none", "mq-deadline", "kyber"]);
+    }
+
+    #[test]
+    fn ntfs_trim_action_respects_backend_allowlist() {
+        let empty = json!({ "optimizations": [] });
+        assert_eq!(ntfs_trim_action(false, &empty), Some("enable"));
+        assert_eq!(ntfs_trim_action(true, &empty), None);
+
+        let with_record = json!({
+            "optimizations": [{ "key": "ntfs_trim:system", "previous_value": "disable" }]
+        });
+        assert_eq!(ntfs_trim_action(true, &with_record), Some("rollback"));
+    }
+
+    #[test]
+    fn tier_summary_text_picks_matching_language() {
+        let analysis = json!({
+            "summary_tr": "Türkçe özet",
+            "summary_en": "English summary"
+        });
+        assert_eq!(tier_summary_text(&analysis, true), Some("English summary"));
+        assert_eq!(tier_summary_text(&analysis, false), Some("Türkçe özet"));
+    }
 }

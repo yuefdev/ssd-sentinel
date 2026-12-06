@@ -34,11 +34,17 @@ export function productionSource(file) {
   return src;
 }
 
-export function rustFiles() {
-  return fs
-    .readdirSync(rustDir)
-    .filter((f) => f.endsWith(".rs"))
-    .map((f) => path.join(rustDir, f));
+export function rustFiles(dir = rustDir) {
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      out.push(...rustFiles(full));
+    } else if (ent.isFile() && ent.name.endsWith(".rs")) {
+      out.push(full);
+    }
+  }
+  return out.sort((a, b) => a.localeCompare(b, "en"));
 }
 
 const countPlaceholders = (s) => (s.match(/\{[^}]*\}/g) || []).length;
@@ -117,7 +123,7 @@ export function rustTurkishLiterals() {
       const text = unescapeRust(m[1]);
       if (!TURKISH.test(text)) continue;
       const line = src.slice(0, m.index).split("\n").length;
-      out.push([path.basename(file), line, text]);
+      out.push([path.relative(rustDir, file).replace(/\\/g, "/"), line, text]);
     }
   }
   return out;
