@@ -10,6 +10,7 @@
 param(
   [string]$Version = "",
   [string]$ExePath = "src-tauri\target\release\ssd-sentinel.exe",
+  [string]$CliExePath = "src-tauri\target\release\ssd-sentinel-cli.exe",
   [string]$SmartmontoolsDir = "tools\smartmontools",
   [string]$OutDir = "release-assets"
 )
@@ -44,6 +45,9 @@ try {
   New-Item -ItemType Directory -Force -Path $stage | Out-Null
   try {
     Copy-Item -LiteralPath $ExePath -Destination (Join-Path $stage "ssd-sentinel.exe")
+    if ($CliExePath -and (Test-Path -LiteralPath $CliExePath -PathType Leaf)) {
+      Copy-Item -LiteralPath $CliExePath -Destination (Join-Path $stage "ssd-sentinel-cli.exe")
+    }
     Copy-Item -LiteralPath "LICENSE" -Destination (Join-Path $stage "LICENSE")
     Copy-Item -LiteralPath "THIRD_PARTY.md" -Destination (Join-Path $stage "THIRD_PARTY.md")
     New-Item -ItemType Directory -Force -Path (Join-Path $stage "smartmontools\bin"), (Join-Path $stage "smartmontools\doc") | Out-Null
@@ -64,7 +68,7 @@ SSD Sentinel $Version - Portable (x64)
 
 ENGLISH
   1. Extract this ZIP anywhere (USB stick, Desktop, D:\Tools ...).
-  2. Run ssd-sentinel.exe. For SMART access and maintenance use "Run as Admin" inside the app.
+  2. Run ssd-sentinel.exe for the desktop GUI (or ssd-sentinel-cli.exe for PowerShell/CMD terminal output). For SMART access and maintenance use "Run as Admin" inside the app.
   3. Everything stays inside this folder, nothing is written to %LOCALAPPDATA%:
        data\history.sqlite3     measurement history and rollback records
        data\preferences.json    language, theme, Read-Only Guard, update settings

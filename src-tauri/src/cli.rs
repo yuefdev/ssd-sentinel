@@ -145,7 +145,13 @@ fn positional_args(args: &[String]) -> Vec<String> {
     while i < args.len() {
         if matches!(
             args[i].as_str(),
-            "--snapshot-dir" | "--size-mib" | "--data-dir" | "--smartctl"
+            "--snapshot-dir"
+                | "--size-mib"
+                | "--data-dir"
+                | "--smartctl"
+                | "--warn-temp"
+                | "--crit-temp"
+                | "--min-health"
         ) {
             if args.get(i + 1).is_some_and(|v| !v.starts_with("--")) {
                 i += 2;
@@ -164,6 +170,126 @@ fn positional_args(args: &[String]) -> Vec<String> {
     out
 }
 
+fn parse_f64_flag(args: &[String], flag: &str, default: f64) -> Result<f64, String> {
+    match find_flag_value(args, flag)? {
+        Some(raw) => {
+            let val: f64 = raw
+                .parse()
+                .map_err(|_| format!("Invalid {flag} value: {raw}"))?;
+            if !val.is_finite() {
+                return Err(format!("Invalid {flag} value: {raw}"));
+            }
+            Ok(val)
+        }
+        None => Ok(default),
+    }
+}
+
+fn parse_check_thresholds(args: &[String]) -> Result<(f64, f64, f64), String> {
+    let warn_temp = parse_f64_flag(args, "--warn-temp", 55.0)?;
+    if warn_temp <= 0.0 {
+        return Err("--warn-temp must be > 0".into());
+    }
+    let crit_temp = parse_f64_flag(args, "--crit-temp", 65.0)?;
+    if crit_temp < warn_temp {
+        return Err("--crit-temp must be >= --warn-temp".into());
+    }
+    let min_health = parse_f64_flag(args, "--min-health", 50.0)?;
+    if !(0.0..=100.0).contains(&min_health) {
+        return Err("--min-health must be between 0 and 100".into());
+    }
+    Ok((warn_temp, crit_temp, min_health))
+}
+
+pub fn evaluate_health_check(
+    state: &Value,
+    warn_temp: f64,
+    crit_temp: f64,
+    min_health: f64,
+) -> (i32, Value) {
+    let stale = state["stale"].as_bool().unwrap_or(false);
+    let disks = state["disks"].as_array().cloned().unwrap_or_default();
+    let mut max_sev = i32::from(stale || disks.is_empty()) * 2;
+    let mut drives = Vec::with_capacity(disks.len());
+
+    for d in &disks {
+        let id = d["id"].as_str().unwrap_or("");
+        let model = d["model"].as_str().unwrap_or("Unknown");
+        let device = d["device"].as_str().unwrap_or("");
+        let kind = d["type"].as_str().unwrap_or("Unknown");
+        let read_incomplete = d["read_incomplete"].as_bool().unwrap_or(false);
+        let health_status = d["health"]["status"].as_str().unwrap_or("unknown");
+        let health_pct = d["health"]["percent"].as_f64();
+        let temp_c = d["metrics"]["temperature_c"].as_f64();
+
+        let mut sev = 0;
+        let mut reasons = Vec::new();
+        if matches!(health_status, "critical" | "failing") {
+            sev = sev.max(2);
+            reasons.push(format!("health_status={health_status}"));
+        }
+        if let Some(t) = temp_c {
+            if t >= crit_temp {
+                sev = sev.max(2);
+                reasons.push(format!("temp {t:.0}C >= crit {crit_temp:.0}C"));
+            } else if t >= warn_temp {
+                sev = sev.max(1);
+                reasons.push(format!("temp {t:.0}C >= warn {warn_temp:.0}C"));
+            }
+        }
+        if read_incomplete {
+            sev = sev.max(1);
+            reasons.push("smart_read_incomplete".into());
+        }
+        if health_status == "warning" {
+            sev = sev.max(1);
+            reasons.push("health_status=warning".into());
+        }
+        if let Some(p) = health_pct {
+            if p < min_health {
+                sev = sev.max(1);
+                reasons.push(format!("health {p:.0}% < min {min_health:.0}%"));
+            }
+        }
+        max_sev = max_sev.max(sev);
+        let status = match sev {
+            2 => "critical",
+            1 => "warning",
+            _ => "ok",
+        };
+        drives.push(json!({
+            "id": id,
+            "model": model,
+            "device": device,
+            "type": kind,
+            "status": status,
+            "health_status": health_status,
+            "health_percent": health_pct,
+            "temperature_c": temp_c,
+            "read_incomplete": read_incomplete,
+            "reasons": reasons,
+        }));
+    }
+
+    let overall_status = match max_sev {
+        2 => "critical",
+        1 => "warning",
+        _ => "ok",
+    };
+    let report = json!({
+        "status": overall_status,
+        "exit_code": max_sev,
+        "stale": stale,
+        "thresholds": {
+            "warn_temp_c": warn_temp,
+            "crit_temp_c": crit_temp,
+            "min_health_percent": min_health,
+        },
+        "drives": drives,
+    });
+    (max_sev, report)
+}
+
 pub fn print_help() {
     println!(
         "SSD Sentinel {} — Storage Diagnostics, Benchmark, Surface Repair & Data Recovery
@@ -171,6 +297,7 @@ pub fn print_help() {
 USAGE:
     ssd-sentinel [GUI_OPTIONS]
     ssd-sentinel --cli <SUBCOMMAND> [OPTIONS]
+    ssd-sentinel-cli <SUBCOMMAND> [OPTIONS]
 
 GLOBAL FLAGS:
     -h, --help                Print help information
@@ -187,6 +314,8 @@ GUI OPTIONS:
 
 CLI SUBCOMMANDS:
     status [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
+    check  [--warn-temp <C>] [--crit-temp <C>] [--min-health <PCT>] [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
+           Exit codes: 0=OK, 1=WARNING, 2=CRITICAL, 3=ERROR
     perf   [--json]
     smart  <DISK_ID> [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
     bench  <MOUNT_OR_LETTER> [--size-mib <N>] [--confirm] [--json] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
@@ -203,6 +332,13 @@ pub fn run(args: &[String]) -> i32 {
         return 0;
     }
 
+    let pos = positional_args(args);
+    let Some(sub) = pos.first().map(String::as_str) else {
+        print_help();
+        return 2;
+    };
+    let flag_err_code = if sub == "check" { 3 } else { 2 };
+
     let json_mode = has_flag(args, "--json");
     let redact = has_flag(args, "--redact");
     let confirm = has_flag(args, "--confirm");
@@ -211,21 +347,21 @@ pub fn run(args: &[String]) -> i32 {
         Ok(s) => s.map(PathBuf::from),
         Err(e) => {
             eprintln!("{e}");
-            return 2;
+            return flag_err_code;
         }
     };
     let explicit_data_dir = match find_flag_value(args, "--data-dir") {
         Ok(s) => s.map(PathBuf::from),
         Err(e) => {
             eprintln!("{e}");
-            return 2;
+            return flag_err_code;
         }
     };
     let explicit_smartctl = match find_flag_value(args, "--smartctl") {
         Ok(s) => s.map(PathBuf::from),
         Err(e) => {
             eprintln!("{e}");
-            return 2;
+            return flag_err_code;
         }
     };
     let size_mib: u64 = match find_flag_value(args, "--size-mib") {
@@ -233,24 +369,41 @@ pub fn run(args: &[String]) -> i32 {
             Ok(n) if matches!(n, 256 | 1024 | 4096) => n,
             Ok(_) => {
                 eprintln!("--size-mib must be 256, 1024, or 4096");
-                return 2;
+                return flag_err_code;
             }
             Err(_) => {
                 eprintln!("Invalid --size-mib value: {v}");
-                return 2;
+                return flag_err_code;
             }
         },
         Ok(None) => 256,
         Err(e) => {
             eprintln!("{e}");
-            return 2;
+            return flag_err_code;
         }
     };
-
-    let pos = positional_args(args);
-    let Some(sub) = pos.first().map(String::as_str) else {
-        print_help();
-        return 2;
+    let check_thresholds = if sub == "check" {
+        match parse_check_thresholds(args) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                if json_mode {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "status": "error",
+                            "exit_code": 3,
+                            "error": e,
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    eprintln!("ERROR: {e}");
+                }
+                return 3;
+            }
+        }
+    } else {
+        None
     };
 
     let mut code = 0;
@@ -307,19 +460,90 @@ pub fn run(args: &[String]) -> i32 {
                 }
             }
         }
-        "status" | "smart" | "report" | "tier" | "bench" => {
+        "status" | "check" | "smart" | "report" | "tier" | "bench" => {
             let (core, cleanup) =
                 match build_core(snap, explicit_data_dir, explicit_smartctl, portable_flag) {
                     Ok(pair) => pair,
                     Err(e) => {
-                        eprintln!("{e}");
-                        return 1;
+                        if sub == "check" && json_mode {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&json!({
+                                    "status": "error",
+                                    "exit_code": 3,
+                                    "error": e,
+                                }))
+                                .unwrap_or_default()
+                            );
+                        } else {
+                            eprintln!("{e}");
+                        }
+                        return if sub == "check" { 3 } else { 1 };
                     }
                 };
             temp_cleanup = cleanup;
             let state = core.state();
 
             match sub {
+                "check" => {
+                    let (warn_temp, crit_temp, min_health) =
+                        check_thresholds.unwrap_or((55.0, 65.0, 50.0));
+                    let (check_code, report) =
+                        evaluate_health_check(&state, warn_temp, crit_temp, min_health);
+                    code = check_code;
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&report).unwrap_or_default()
+                        );
+                    } else {
+                        let label = match check_code {
+                            2 => "CRITICAL",
+                            1 => "WARNING",
+                            _ => "OK",
+                        };
+                        let drives = report["drives"].as_array().cloned().unwrap_or_default();
+                        let parts: Vec<String> = drives
+                            .iter()
+                            .map(|d| {
+                                let dev = d["device"].as_str().unwrap_or("?");
+                                let pct = d["health_percent"]
+                                    .as_f64()
+                                    .map_or_else(|| "—".into(), |p| format!("{p:.0}%"));
+                                let temp = d["temperature_c"]
+                                    .as_f64()
+                                    .map_or_else(|| "—".into(), |t| format!("{t:.0}C"));
+                                format!("{dev}={pct}/{temp}")
+                            })
+                            .collect();
+                        if drives.is_empty() || report["stale"] == true {
+                            println!("{label} - stale or no drives detected");
+                        } else {
+                            println!(
+                                "{label} - {} drive(s) checked: {}",
+                                drives.len(),
+                                parts.join(", ")
+                            );
+                        }
+                        for d in &drives {
+                            if d["status"].as_str() != Some("ok") {
+                                let reasons: Vec<&str> = d["reasons"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(Value::as_str)
+                                    .collect();
+                                println!(
+                                    "  [{}] {} ({}) - {}",
+                                    d["status"].as_str().unwrap_or("unknown").to_uppercase(),
+                                    d["model"].as_str().unwrap_or(""),
+                                    d["device"].as_str().unwrap_or(""),
+                                    reasons.join("; ")
+                                );
+                            }
+                        }
+                    }
+                }
                 "status" => {
                     if json_mode {
                         println!(
@@ -698,6 +922,15 @@ mod tests {
         let parsed: Value = serde_json::from_str(&written).unwrap();
         assert!(parsed["disks"].is_array());
 
+        assert_eq!(
+            run(&vecs(&[
+                "check",
+                &format!("--snapshot-dir={fixtures_str}"),
+                "--json"
+            ])),
+            1
+        );
+
         let missing_id_args = vecs(&["smart", "--snapshot-dir", &fixtures_str]);
         assert_eq!(run(&missing_id_args), 2);
         let seq_after = REPLAY_DIR_SEQ.load(Ordering::Relaxed);
@@ -711,5 +944,209 @@ mod tests {
                 leftover.display()
             );
         }
+    }
+
+    #[test]
+    fn check_subcommand_evaluates_thresholds_and_exit_codes() {
+        let pos_check = vecs(&[
+            "check",
+            "--warn-temp",
+            "50",
+            "--crit-temp=60",
+            "--min-health",
+            "40",
+            "--json",
+        ]);
+        assert_eq!(positional_args(&pos_check), vec!["check"]);
+
+        let healthy = json!({
+            "stale": false,
+            "disks": [{
+                "id": "d1",
+                "model": "NVMe OK",
+                "device": "/dev/nvme0n1",
+                "type": "NVMe SSD",
+                "read_incomplete": false,
+                "health": { "status": "ok", "percent": 95 },
+                "metrics": { "temperature_c": 41 }
+            }]
+        });
+        let (code, rep) = evaluate_health_check(&healthy, 55.0, 65.0, 50.0);
+        assert_eq!(code, 0);
+        assert_eq!(rep["status"], "ok");
+
+        let warn_temp = json!({
+            "stale": false,
+            "disks": [{
+                "id": "d1",
+                "model": "Warm SSD",
+                "device": "/dev/nvme0n1",
+                "type": "NVMe SSD",
+                "read_incomplete": false,
+                "health": { "status": "ok", "percent": 90 },
+                "metrics": { "temperature_c": 56 }
+            }]
+        });
+        assert_eq!(evaluate_health_check(&warn_temp, 55.0, 65.0, 50.0).0, 1);
+
+        let warn_incomplete = json!({
+            "stale": false,
+            "disks": [{
+                "id": "d1",
+                "model": "Incomplete",
+                "device": "/dev/sda",
+                "type": "HDD",
+                "read_incomplete": true,
+                "health": { "status": "unknown", "percent": null },
+                "metrics": { "temperature_c": 34 }
+            }]
+        });
+        assert_eq!(
+            evaluate_health_check(&warn_incomplete, 55.0, 65.0, 50.0).0,
+            1
+        );
+
+        let warn_low_health = json!({
+            "stale": false,
+            "disks": [{
+                "id": "d1",
+                "model": "Worn",
+                "device": "/dev/nvme0n1",
+                "type": "NVMe SSD",
+                "read_incomplete": false,
+                "health": { "status": "ok", "percent": 40 },
+                "metrics": { "temperature_c": 35 }
+            }]
+        });
+        assert_eq!(
+            evaluate_health_check(&warn_low_health, 55.0, 65.0, 50.0).0,
+            1
+        );
+
+        let crit_temp = json!({
+            "stale": false,
+            "disks": [{
+                "id": "d1",
+                "model": "Hot SSD",
+                "device": "/dev/nvme0n1",
+                "type": "NVMe SSD",
+                "read_incomplete": false,
+                "health": { "status": "ok", "percent": 90 },
+                "metrics": { "temperature_c": 67 }
+            }]
+        });
+        assert_eq!(evaluate_health_check(&crit_temp, 55.0, 65.0, 50.0).0, 2);
+
+        let crit_health = json!({
+            "stale": false,
+            "disks": [{
+                "id": "d1",
+                "model": "Failing",
+                "device": "/dev/sda",
+                "type": "HDD",
+                "read_incomplete": false,
+                "health": { "status": "critical", "percent": 5 },
+                "metrics": { "temperature_c": 35 }
+            }]
+        });
+        assert_eq!(evaluate_health_check(&crit_health, 55.0, 65.0, 50.0).0, 2);
+
+        let stale_state = json!({ "stale": true, "disks": [] });
+        assert_eq!(evaluate_health_check(&stale_state, 55.0, 65.0, 50.0).0, 2);
+
+        let clean_dir = tempfile::tempdir().unwrap();
+        let clean_data_dir = tempfile::tempdir().unwrap();
+        let clean_data_flag = format!("--data-dir={}", clean_data_dir.path().to_string_lossy());
+        fs::write(
+            clean_dir.path().join("smart-0.json"),
+            r#"{
+                "model_name": "Clean NVMe",
+                "serial_number": "SN-CLEAN-01",
+                "device": { "name": "/dev/nvme0n1", "type": "nvme", "protocol": "NVMe" },
+                "smartctl": { "exit_status": 0 },
+                "smart_status": { "passed": true },
+                "user_capacity": { "bytes": 512000000000 },
+                "nvme_smart_health_information_log": {
+                    "critical_warning": 0,
+                    "temperature": 38,
+                    "available_spare": 100,
+                    "available_spare_threshold": 10,
+                    "percentage_used": 2,
+                    "media_errors": 0,
+                    "num_err_log_entries": 0
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run(&vecs(&[
+                "check",
+                &format!("--snapshot-dir={}", clean_dir.path().to_string_lossy()),
+                &clean_data_flag,
+                "--json"
+            ])),
+            0
+        );
+
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let fixtures_str = fixtures.to_string_lossy().into_owned();
+        let check_data_dir = tempfile::tempdir().unwrap();
+        let check_data_flag = format!("--data-dir={}", check_data_dir.path().to_string_lossy());
+        assert_eq!(
+            run(&vecs(&[
+                "check",
+                &format!("--snapshot-dir={fixtures_str}"),
+                &check_data_flag,
+                "--json"
+            ])),
+            1
+        );
+        assert_eq!(
+            run(&vecs(&[
+                "check",
+                &format!("--snapshot-dir={fixtures_str}"),
+                &check_data_flag,
+                "--min-health=80"
+            ])),
+            1
+        );
+        assert_eq!(
+            run(&vecs(&[
+                "check",
+                &format!("--snapshot-dir={fixtures_str}"),
+                &check_data_flag,
+                "--warn-temp=45"
+            ])),
+            1
+        );
+        assert_eq!(
+            run(&vecs(&[
+                "check",
+                &format!("--snapshot-dir={fixtures_str}"),
+                &check_data_flag,
+                "--warn-temp=30",
+                "--crit-temp=45"
+            ])),
+            2
+        );
+        assert_eq!(
+            run(&vecs(&[
+                "check",
+                &format!("--snapshot-dir={fixtures_str}"),
+                &check_data_flag,
+                "--warn-temp=abc"
+            ])),
+            3
+        );
+        assert_eq!(
+            run(&vecs(&[
+                "check",
+                &format!("--snapshot-dir={fixtures_str}"),
+                &check_data_flag,
+                "--warn-temp=50",
+                "--crit-temp=30"
+            ])),
+            3
+        );
     }
 }
