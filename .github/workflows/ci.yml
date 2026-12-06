@@ -70,6 +70,32 @@ jobs:
       - name: Run Rust unit & integration tests (full desktop feature)
         run: cargo test --manifest-path src-tauri/Cargo.toml --no-fail-fast
 
+      - name: Build and smoke-test Windows console CLI (ssd-sentinel-cli)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
+
+          cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin ssd-sentinel-cli
+          if ($LASTEXITCODE -ne 0) { throw "cargo build ssd-sentinel-cli failed ($LASTEXITCODE)" }
+
+          & ./src-tauri/target/debug/ssd-sentinel-cli.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "ssd-sentinel-cli --version failed ($LASTEXITCODE)" }
+
+          $statusJson = & ./src-tauri/target/debug/ssd-sentinel-cli.exe status --snapshot-dir=src-tauri/tests/fixtures --json
+          if ($LASTEXITCODE -ne 0) { throw "ssd-sentinel-cli status failed ($LASTEXITCODE)" }
+          $statusParsed = ($statusJson -join "`n") | ConvertFrom-Json
+          if (-not $statusParsed.disks -or $statusParsed.disks.Count -le 0) {
+            throw "Unexpected empty disks from ssd-sentinel-cli status"
+          }
+
+          $checkJson = & ./src-tauri/target/debug/ssd-sentinel-cli.exe check --snapshot-dir=src-tauri/tests/fixtures --json
+          if ($LASTEXITCODE -ne 1) { throw "Expected exit code 1 from fixture check, got $LASTEXITCODE" }
+          $checkParsed = ($checkJson -join "`n") | ConvertFrom-Json
+          if ($checkParsed.exit_code -ne 1 -or $checkParsed.status -cne "warning" -or -not $checkParsed.drives -or $checkParsed.drives.Count -le 0) {
+            throw "Unexpected check JSON payload"
+          }
+
       - name: Export synthetic Rust fixture & run Playwright UI smoke
         run: |
           cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --example export_fixture -- results/rust-fixture.json
@@ -160,6 +186,7 @@ jobs:
           npm run check:i18n
           npm test
           npm run build
+          node tools/build_site.mjs
 
       - name: Check Rust formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
@@ -173,29 +200,41 @@ jobs:
       - name: Run Rust unit & integration tests (native-gui)
         run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features native-gui --no-fail-fast
 
-      - name: Build Linux release binary (native-gui)
-        run: cargo build --manifest-path src-tauri/Cargo.toml --release --locked --no-default-features --features native-gui
+      - name: Build Linux release binaries (native-gui + headless CLI)
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --release --locked --no-default-features --features native-gui --bin ssd-sentinel
+          cargo build --manifest-path src-tauri/Cargo.toml --release --locked --no-default-features --bin ssd-sentinel-cli
 
       - name: Verify zero forbidden C UI/SSL/D-Bus shared-library links
         run: |
-          ldd src-tauri/target/release/ssd-sentinel
-          if ldd src-tauri/target/release/ssd-sentinel | grep -Eiq "webkit|gtk|adwaita|qt|ssl|dbus|ayatana"; then
-            echo "Forbidden runtime library link detected"
-            exit 1
-          fi
+          for bin in src-tauri/target/release/ssd-sentinel src-tauri/target/release/ssd-sentinel-cli; do
+            echo "=== ldd $bin ==="
+            ldd "$bin"
+            if ldd "$bin" | grep -Eiq "webkit|gtk|adwaita|qt|ssl|dbus|ayatana"; then
+              echo "Forbidden runtime library link detected in $bin"
+              exit 1
+            fi
+          done
 
       - name: Run CLI fixture smoke test
         run: |
           ./src-tauri/target/release/ssd-sentinel --version
-          ./src-tauri/target/release/ssd-sentinel --cli status --snapshot-dir src-tauri/tests/fixtures --json >/dev/null
+          ./src-tauri/target/release/ssd-sentinel-cli --version
+          ./src-tauri/target/release/ssd-sentinel --cli status --snapshot-dir src-tauri/tests/fixtures --json | node -e 'JSON.parse(require("fs").readFileSync(0,"utf8"))'
+          ./src-tauri/target/release/ssd-sentinel-cli status --snapshot-dir=src-tauri/tests/fixtures --json | node -e 'JSON.parse(require("fs").readFileSync(0,"utf8"))'
           set +e
+          check_out="$(./src-tauri/target/release/ssd-sentinel-cli check --snapshot-dir=src-tauri/tests/fixtures --json)"
+          check_rc=$?
           ./src-tauri/target/release/ssd-sentinel --cli bench / --snapshot-dir=src-tauri/tests/fixtures >/dev/null 2>&1
-          rc=$?
+          bench_rc=$?
           set -e
-          test "$rc" -eq 2
+          test "$check_rc" -eq 1
+          printf '%s' "$check_out" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (d.exit_code !== 1 || d.status !== "warning" || !Array.isArray(d.drives) || d.drives.length === 0) process.exit(1);'
+          test "$bench_rc" -eq 2
 
-      - name: Verify Linux packaging scripts and build .deb package
+      - name: Verify Linux packaging scripts, Scoop JSON, and build .deb package
         run: |
-          bash -n packaging/linux/*.sh
+          node -e 'JSON.parse(require("fs").readFileSync("packaging/scoop/ssd-sentinel.json","utf8"))'
+          bash -n packaging/linux/*.sh packaging/linux/PKGBUILD packaging/linux/PKGBUILD-bin
           ./packaging/linux/build-deb.sh
           dpkg-deb --info dist/ssd-sentinel_*.deb

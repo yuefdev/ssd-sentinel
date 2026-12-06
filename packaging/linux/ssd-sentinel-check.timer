@@ -1,0 +1,11 @@
+[Unit]
+Description=Run SSD Sentinel storage health check hourly
+Documentation=https://github.com/yuefdev/ssd-sentinel/blob/main/docs/CLI.md
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

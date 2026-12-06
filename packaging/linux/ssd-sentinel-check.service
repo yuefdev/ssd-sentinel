@@ -1,0 +1,12 @@
+[Unit]
+Description=SSD Sentinel periodic storage health check
+Documentation=https://github.com/yuefdev/ssd-sentinel/blob/main/docs/CLI.md
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# Exit codes: 0=OK, 1=WARNING, 2=CRITICAL, 3=ERROR
+ExecStart=/usr/bin/ssd-sentinel --cli check --json
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6

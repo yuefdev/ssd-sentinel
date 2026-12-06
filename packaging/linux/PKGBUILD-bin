@@ -1,0 +1,41 @@
+# Maintainer: SSD Sentinel Contributors <https://github.com/yuefdev/ssd-sentinel>
+pkgname=ssd-sentinel-bin
+pkgver=1.12.0
+pkgrel=1
+pkgdesc="Pure-Rust storage diagnostics, io_uring benchmark, surface repair, and file recovery (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/yuefdev/ssd-sentinel"
+license=('MIT')
+depends=('glibc' 'gcc-libs')
+optdepends=(
+  'smartmontools: extended SAT/NVMe vendor health details'
+  'udisks2: zero-root D-Bus SMART telemetry'
+  'polkit: graphical admin elevation for raw sector inspection & tuning'
+  'libgl: OpenGL/EGL hardware rendering for native GUI'
+)
+provides=('ssd-sentinel')
+conflicts=('ssd-sentinel')
+source_x86_64=("ssd-sentinel-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/ssd-sentinel-${pkgver}-linux-x86_64.tar.gz")
+sha256sums_x86_64=('1f8f2889d2f3f4baef78216e2291f9ff49c44d89dec462771395efbc8cb4491b')
+# Note: hash above must match the Linux portable tarball in SHA256SUMS-linux.txt for this release.
+
+package() {
+  cd "${srcdir}/ssd-sentinel-${pkgver}-linux-x86_64"
+  install -Dm755 "ssd-sentinel" "${pkgdir}/usr/bin/ssd-sentinel"
+  if [[ -f "ssd-sentinel-cli" ]]; then
+    install -Dm755 "ssd-sentinel-cli" "${pkgdir}/usr/bin/ssd-sentinel-cli"
+  fi
+  install -Dm644 "packaging/linux/com.ssdsentinel.desktop.desktop" "${pkgdir}/usr/share/applications/com.ssdsentinel.desktop.desktop"
+  install -Dm644 "packaging/linux/com.ssdsentinel.desktop.metainfo.xml" "${pkgdir}/usr/share/metainfo/com.ssdsentinel.desktop.metainfo.xml"
+  install -Dm644 "packaging/linux/com.ssdsentinel.desktop.policy" "${pkgdir}/usr/share/polkit-1/actions/com.ssdsentinel.desktop.policy"
+  install -Dm644 "icons/32x32.png" "${pkgdir}/usr/share/icons/hicolor/32x32/apps/com.ssdsentinel.desktop.png"
+  install -Dm644 "icons/128x128.png" "${pkgdir}/usr/share/icons/hicolor/128x128/apps/com.ssdsentinel.desktop.png"
+  install -Dm644 "icons/256x256.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/com.ssdsentinel.desktop.png"
+  if [[ -f "packaging/linux/ssd-sentinel-check.service" ]]; then
+    install -Dm644 "packaging/linux/ssd-sentinel-check.service" "${pkgdir}/usr/lib/systemd/user/ssd-sentinel-check.service"
+  fi
+  if [[ -f "packaging/linux/ssd-sentinel-check.timer" ]]; then
+    install -Dm644 "packaging/linux/ssd-sentinel-check.timer" "${pkgdir}/usr/lib/systemd/user/ssd-sentinel-check.timer"
+  fi
+  install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

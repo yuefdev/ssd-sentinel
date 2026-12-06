@@ -38,6 +38,9 @@ jobs:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.linux_only != true }}
     name: Build Windows NSIS Release & Attest Provenance
     runs-on: windows-latest
+    outputs:
+      is_tag: ${{ steps.channel.outputs.is_tag }}
+      prerelease: ${{ steps.channel.outputs.prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -152,6 +155,9 @@ jobs:
         env:
           SSD_SENTINEL_UPDATE_REPO: ${{ github.repository }}
         run: npm run tauri -- build --bundles nsis
+
+      - name: Build Windows console CLI (ssd-sentinel-cli)
+        run: cargo build --manifest-path src-tauri/Cargo.toml --release --locked --no-default-features --bin ssd-sentinel-cli
 
       - name: Package Windows x64 Portable ZIP
         shell: pwsh
@@ -274,21 +280,33 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --no-fail-fast
           cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features native-gui --no-fail-fast
 
-      - name: Build Linux native release binary
+      - name: Build Linux native release binaries (native-gui + headless CLI)
         env:
           SSD_SENTINEL_UPDATE_REPO: ${{ github.repository }}
         run: |
-          cargo build --manifest-path src-tauri/Cargo.toml --release --locked --no-default-features --features native-gui
+          cargo build --manifest-path src-tauri/Cargo.toml --release --locked --no-default-features --features native-gui --bin ssd-sentinel
+          cargo build --manifest-path src-tauri/Cargo.toml --release --locked --no-default-features --bin ssd-sentinel-cli
 
       - name: Verify zero forbidden C UI/SSL/D-Bus shared-library links & CLI smoke
         run: |
-          ldd src-tauri/target/release/ssd-sentinel
-          if ldd src-tauri/target/release/ssd-sentinel | grep -Eiq "webkit|gtk|adwaita|qt|ssl|dbus|ayatana"; then
-            echo "Forbidden runtime library link detected"
-            exit 1
-          fi
+          for bin in src-tauri/target/release/ssd-sentinel src-tauri/target/release/ssd-sentinel-cli; do
+            echo "=== ldd $bin ==="
+            ldd "$bin"
+            if ldd "$bin" | grep -Eiq "webkit|gtk|adwaita|qt|ssl|dbus|ayatana"; then
+              echo "Forbidden runtime library link detected in $bin"
+              exit 1
+            fi
+          done
           ./src-tauri/target/release/ssd-sentinel --version
-          ./src-tauri/target/release/ssd-sentinel --cli status --snapshot-dir src-tauri/tests/fixtures --json >/dev/null
+          ./src-tauri/target/release/ssd-sentinel-cli --version
+          ./src-tauri/target/release/ssd-sentinel --cli status --snapshot-dir src-tauri/tests/fixtures --json | node -e 'JSON.parse(require("fs").readFileSync(0,"utf8"))'
+          ./src-tauri/target/release/ssd-sentinel-cli status --snapshot-dir=src-tauri/tests/fixtures --json | node -e 'JSON.parse(require("fs").readFileSync(0,"utf8"))'
+          set +e
+          check_out="$(./src-tauri/target/release/ssd-sentinel-cli check --snapshot-dir=src-tauri/tests/fixtures --json)"
+          check_rc=$?
+          set -e
+          test "$check_rc" -eq 1
+          printf '%s' "$check_out" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (d.exit_code !== 1 || d.status !== "warning" || !Array.isArray(d.drives) || d.drives.length === 0) process.exit(1);'
 
       - name: Package .deb, .rpm, AppImage, portable .tar.gz and SHA256SUMS-linux.txt
         run: |
@@ -310,6 +328,7 @@ jobs:
           rm -rf "$STAGE_DIR"
           mkdir -p "$STAGE_DIR/icons" "$STAGE_DIR/packaging/linux" "$STAGE_DIR/docs"
           install -m755 src-tauri/target/release/ssd-sentinel "$STAGE_DIR/ssd-sentinel"
+          install -m755 src-tauri/target/release/ssd-sentinel-cli "$STAGE_DIR/ssd-sentinel-cli"
           cp LICENSE "$STAGE_DIR/"
           [[ -f THIRD_PARTY.md ]] && cp THIRD_PARTY.md "$STAGE_DIR/" || true
           cp docs/LINUX.md "$STAGE_DIR/docs/"
@@ -317,6 +336,8 @@ jobs:
              packaging/linux/com.ssdsentinel.desktop.metainfo.xml \
              packaging/linux/com.ssdsentinel.desktop.policy \
              packaging/linux/99-ssd-sentinel.rules \
+             packaging/linux/ssd-sentinel-check.service \
+             packaging/linux/ssd-sentinel-check.timer \
              packaging/linux/uninstall.sh \
              "$STAGE_DIR/packaging/linux/"
           cp src-tauri/icons/32x32.png "$STAGE_DIR/icons/32x32.png"
@@ -331,6 +352,7 @@ jobs:
           if [[ "$MODE" == "--system" ]]; then
             [[ "$EUID" -eq 0 ]] || { echo "--system requires root (use sudo)." >&2; exit 1; }
             install -Dm755 "$HERE/ssd-sentinel" /usr/local/bin/ssd-sentinel
+            install -Dm755 "$HERE/ssd-sentinel-cli" /usr/local/bin/ssd-sentinel-cli
             install -Dm644 "$HERE/packaging/linux/com.ssdsentinel.desktop.desktop" /usr/share/applications/com.ssdsentinel.desktop.desktop
             install -Dm644 "$HERE/packaging/linux/com.ssdsentinel.desktop.metainfo.xml" /usr/share/metainfo/com.ssdsentinel.desktop.metainfo.xml
             install -Dm644 "$HERE/packaging/linux/com.ssdsentinel.desktop.policy" /usr/share/polkit-1/actions/com.ssdsentinel.desktop.policy
@@ -341,6 +363,7 @@ jobs:
           else
             DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
             install -Dm755 "$HERE/ssd-sentinel" "$HOME/.local/bin/ssd-sentinel"
+            install -Dm755 "$HERE/ssd-sentinel-cli" "$HOME/.local/bin/ssd-sentinel-cli"
             install -Dm644 "$HERE/packaging/linux/com.ssdsentinel.desktop.desktop" "$DATA_HOME/applications/com.ssdsentinel.desktop.desktop"
             install -Dm644 "$HERE/packaging/linux/com.ssdsentinel.desktop.metainfo.xml" "$DATA_HOME/metainfo/com.ssdsentinel.desktop.metainfo.xml"
             install -Dm644 "$HERE/icons/32x32.png" "$DATA_HOME/icons/hicolor/32x32/apps/com.ssdsentinel.desktop.png"
@@ -385,3 +408,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ inputs.attach_linux_to_release }}" release-assets-linux/* --clobber
+
+  publish-winget:
+    name: Publish WinGet Manifest PR (stable tags)
+    needs: build-release
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-release.result == 'success' && needs.build-release.outputs.prerelease != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check WINGET_TOKEN configuration
+        id: check-token
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [[ -n "${WINGET_TOKEN}" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "WINGET_TOKEN secret is not configured; skipping automated WinGet PR."
+          fi
+
+      - name: Submit WinGet manifest PR via winget-releaser
+        if: steps.check-token.outputs.configured == 'true'
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: yuefdev.SSDSentinel
+          installers-regex: '-setup\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}

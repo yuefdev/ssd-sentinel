@@ -15,25 +15,45 @@ optdepends=(
 )
 makedepends=('cargo')
 options=('!lto')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('581590c97af0d6b2d7624076bf4a994e031ad0c5d1db2800f8f717a13d3d975b')
 
 prepare() {
-  cd "${startdir}/../../src-tauri"
+  cd "${srcdir}/${pkgname}-${pkgver}/src-tauri"
+  export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "${startdir}/../../src-tauri"
+  cd "${srcdir}/${pkgname}-${pkgver}/src-tauri"
+  export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
+  export CARGO_TARGET_DIR=target
   cargo build --release --locked --offline --no-default-features --features native-gui
 }
 
+check() {
+  cd "${srcdir}/${pkgname}-${pkgver}/src-tauri"
+  export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
+  cargo test --locked --offline --no-default-features
+}
+
 package() {
-  cd "${startdir}/../.."
+  cd "${srcdir}/${pkgname}-${pkgver}"
   install -Dm755 "src-tauri/target/release/ssd-sentinel" "${pkgdir}/usr/bin/ssd-sentinel"
+  if [[ -f "src-tauri/target/release/ssd-sentinel-cli" ]]; then
+    install -Dm755 "src-tauri/target/release/ssd-sentinel-cli" "${pkgdir}/usr/bin/ssd-sentinel-cli"
+  fi
   install -Dm644 "packaging/linux/com.ssdsentinel.desktop.desktop" "${pkgdir}/usr/share/applications/com.ssdsentinel.desktop.desktop"
   install -Dm644 "packaging/linux/com.ssdsentinel.desktop.metainfo.xml" "${pkgdir}/usr/share/metainfo/com.ssdsentinel.desktop.metainfo.xml"
   install -Dm644 "packaging/linux/com.ssdsentinel.desktop.policy" "${pkgdir}/usr/share/polkit-1/actions/com.ssdsentinel.desktop.policy"
   install -Dm644 "src-tauri/icons/32x32.png" "${pkgdir}/usr/share/icons/hicolor/32x32/apps/com.ssdsentinel.desktop.png"
   install -Dm644 "src-tauri/icons/128x128.png" "${pkgdir}/usr/share/icons/hicolor/128x128/apps/com.ssdsentinel.desktop.png"
   install -Dm644 "src-tauri/icons/icon.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/com.ssdsentinel.desktop.png"
+  if [[ -f "packaging/linux/ssd-sentinel-check.service" ]]; then
+    install -Dm644 "packaging/linux/ssd-sentinel-check.service" "${pkgdir}/usr/lib/systemd/user/ssd-sentinel-check.service"
+  fi
+  if [[ -f "packaging/linux/ssd-sentinel-check.timer" ]]; then
+    install -Dm644 "packaging/linux/ssd-sentinel-check.timer" "${pkgdir}/usr/lib/systemd/user/ssd-sentinel-check.timer"
+  fi
   install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }
