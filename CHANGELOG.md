@@ -2,6 +2,13 @@
 
 All notable changes to **SSD Sentinel** are documented in this file.
 
+## [v1.12.1] — 2026-12-07
+
+### Fixed
+- **Windows NVMe SMART fallback on `smartctl.exe` crashes (`0xC0000409` / code `3221226505`):** Added a read-only native Win32 NVMe fallback (`IOCTL_STORAGE_QUERY_PROPERTY`) decoding Identify Controller, Identify Namespace, SMART/Health Log (`0x02`), Error Information Log (`0x01`), and Device Self-test Log (`0x06`) when `smartctl.exe` crashes or returns incomplete NVMe data, including live identity checks, log reads, and surface watchdog polls.
+- **Actionable NTSTATUS crash diagnostics & deduplication:** Report Windows crash exit codes (`>= 0x80000000`) with both hex and decimal values (e.g. `0xC0000409 / 3221226505`), include the first `stderr` line on non-JSON failures, and group repeated per-drive failures instead of repeating the same message across `/dev/pd*` and scan passes.
+- **English backend error translation:** Fixed `src/i18n_backend.ts` so `/dev/pd*` prefixed errors and repeated parenthesised messages no longer leak Turkish text into the English UI.
+
 ## [v1.12.0] — 2026-12-03
 
 - **HDD Quick Open (Windows):** opt in to prepare the supported HDD app you switch to most. Your existing shortcut stays the same. Reads are capped at 16 MiB per pass and usage counts stay local.

@@ -194,3 +194,53 @@ test("poll signature changes when the storage mode changes", () => {
   const portable = computePollSignature({ source: "live", portable: true, data_dir: "D:\\app\\data" }, opts);
   assert.notEqual(installed, portable);
 });
+
+test("multi-drive smartctl errors and NTSTATUS crash messages translate cleanly without Turkish leakage", () => {
+  const exactReport =
+    "/dev/pd0: smartctl geçerli JSON döndürmedi (kod 3221226505). /dev/pd1: smartctl geçerli JSON döndürmedi (kod 3221226505). /dev/pd2: smartctl geçerli JSON döndürmedi (kod 3221226505). smartctl geçerli JSON döndürmedi (kod 3221226505). smartctl geçerli JSON döndürmedi (kod 3221226505).";
+  const translatedReport = translateBackendError(exactReport, "en");
+  noTurkish(translatedReport);
+  assert.equal(
+    translatedReport,
+    "/dev/pd0: smartctl did not return valid JSON (code 3221226505). /dev/pd1: smartctl did not return valid JSON (code 3221226505). /dev/pd2: smartctl did not return valid JSON (code 3221226505). smartctl did not return valid JSON (code 3221226505). smartctl did not return valid JSON (code 3221226505).",
+  );
+
+  const groupedCrash =
+    "/dev/pd0, /dev/pd1, /dev/pd2: smartctl.exe beklenmedik biçimde sonlandı (0xC0000409 / kod 3221226505); Windows Exploit Protection, güvenlik yazılımı veya depolama sürücüsü çakışması olabilir.";
+  const translatedCrash = translateBackendError(groupedCrash, "en");
+  noTurkish(translatedCrash);
+  assert.equal(
+    translatedCrash,
+    "/dev/pd0, /dev/pd1, /dev/pd2: smartctl.exe terminated unexpectedly (0xC0000409 / code 3221226505); this may be caused by Windows Exploit Protection, security software, or a storage driver conflict.",
+  );
+
+  const genericCrash = translateBackendError(
+    "smartctl.exe beklenmedik biçimde sonlandı (0xC0000005 / kod 3221225477).",
+    "en",
+  );
+  noTurkish(genericCrash);
+  assert.equal(
+    genericCrash,
+    "smartctl.exe terminated unexpectedly (0xC0000005 / code 3221225477).",
+  );
+
+  const withStderr = translateBackendError(
+    "/dev/pd0: smartctl geçerli JSON döndürmedi (kod 2): Access denied",
+    "en",
+  );
+  noTurkish(withStderr);
+  assert.equal(
+    withStderr,
+    "/dev/pd0: smartctl did not return valid JSON (code 2): Access denied",
+  );
+
+  const mixedMultiSentence = translateBackendError(
+    "/dev/pd0: smartctl geçerli JSON döndürmedi (kod 2): Access denied. /dev/pd1: smartctl geçerli JSON döndürmedi (kod 3221226505).",
+    "en",
+  );
+  noTurkish(mixedMultiSentence);
+  assert.equal(
+    mixedMultiSentence,
+    "/dev/pd0: smartctl did not return valid JSON (code 2): Access denied. /dev/pd1: smartctl did not return valid JSON (code 3221226505).",
+  );
+});

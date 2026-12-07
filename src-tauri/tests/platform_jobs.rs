@@ -1613,3 +1613,231 @@ fn admin_live_duplicate_csmi_and_nvme_aliases_deduplicate_safely_while_rejecting
     ])
     .is_err());
 }
+
+#[test]
+fn nvme_native_snapshot_parses_identify_and_smart_log_and_rejects_empty_buffers() {
+    let mut ctrl = vec![0u8; 4096];
+    ctrl[0..2].copy_from_slice(&0x144du16.to_le_bytes());
+    ctrl[2..4].copy_from_slice(&0x144du16.to_le_bytes());
+    ctrl[4..24].copy_from_slice(b"S5H0NX0N123456      ");
+    ctrl[24..64].copy_from_slice(b"SAMSUNG MZVLQ512HBLU-00B00              ");
+    ctrl[64..72].copy_from_slice(b"FXM7201Q");
+    ctrl[73..76].copy_from_slice(&[0x38, 0x25, 0x00]);
+    ctrl[78..80].copy_from_slice(&4u16.to_le_bytes());
+    ctrl[80..84].copy_from_slice(&0x0001_0400u32.to_le_bytes());
+    ctrl[256..258].copy_from_slice(&0x0017u16.to_le_bytes());
+    ctrl[266..268].copy_from_slice(&358u16.to_le_bytes());
+    ctrl[268..270].copy_from_slice(&368u16.to_le_bytes());
+    ctrl[280..296].copy_from_slice(&512_110_190_592u128.to_le_bytes());
+    ctrl[516..520].copy_from_slice(&1u32.to_le_bytes());
+    ctrl[520..522].copy_from_slice(&0x0004u16.to_le_bytes());
+
+    let mut ns = vec![0u8; 4096];
+    ns[0..8].copy_from_slice(&1_000_215_216u64.to_le_bytes());
+    ns[8..16].copy_from_slice(&1_000_215_216u64.to_le_bytes());
+    ns[16..24].copy_from_slice(&1_000_215_216u64.to_le_bytes());
+    ns[25] = 0;
+    ns[26] = 0;
+    ns[104..120].copy_from_slice(&[
+        0x00, 0x25, 0x38, 0xd1, 0x01, 0x02, 0x03, 0x04, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb,
+        0xcc,
+    ]);
+    ns[120..128].copy_from_slice(&[0x00, 0x25, 0x38, 0x01, 0x02, 0x03, 0x04, 0x05]);
+    ns[128..132].copy_from_slice(&(9u32 << 16).to_le_bytes());
+
+    let mut smart_log = vec![0u8; 512];
+    smart_log[0] = 0;
+    smart_log[1..3].copy_from_slice(&315u16.to_le_bytes());
+    smart_log[3] = 100;
+    smart_log[4] = 10;
+    smart_log[5] = 7;
+    smart_log[32..48].copy_from_slice(&2000u128.to_le_bytes());
+    smart_log[48..64].copy_from_slice(&1000u128.to_le_bytes());
+    smart_log[112..128].copy_from_slice(&45u128.to_le_bytes());
+    smart_log[128..144].copy_from_slice(&1234u128.to_le_bytes());
+    smart_log[144..160].copy_from_slice(&3u128.to_le_bytes());
+
+    let snap = platform::build_nvme_smart_snapshot(
+        "/dev/pd1",
+        &ctrl,
+        Some(&ns),
+        &smart_log,
+        None,
+        1_700_000_000,
+    )
+    .expect("valid NVMe buffers must produce a snapshot");
+    let d = model::normalise(&snap);
+    assert_eq!(d.model, "SAMSUNG MZVLQ512HBLU-00B00");
+    assert_eq!(d.serial.as_deref(), Some("S5H0NX0N123456"));
+    assert_eq!(d.firmware.as_deref(), Some("FXM7201Q"));
+    assert_eq!(d.protocol.as_deref(), Some("NVMe"));
+    assert_eq!(d.kind, "NVMe SSD");
+    assert!(d.stable_identity);
+    assert!(!d.read_incomplete);
+    assert_eq!(d.health.percent, Some(93));
+    assert_eq!(d.health.status, "ok");
+    assert_eq!(d.metrics["temperature_c"], 42);
+    assert_eq!(d.metrics["temperature_limit_c"], 85);
+    assert_eq!(d.metrics["capacity_bytes"], 512_110_190_592u64);
+    assert_eq!(d.metrics["written_bytes"], "512000000");
+    assert_eq!(d.metrics["read_bytes"], "1024000000");
+    assert_eq!(d.metrics["power_on_hours"], 1234);
+    assert_eq!(d.metrics["power_cycles"], 45);
+    assert_eq!(d.metrics["media_errors"], 0);
+    assert_eq!(d.nvme_eui64, vec!["0025380102030405".to_owned()]);
+    assert_eq!(
+        d.nvme_nguid,
+        vec!["002538d1010203045566778899aabbcc".to_owned()]
+    );
+    assert_eq!(d.interface.as_deref(), Some("NVMe 1.4"));
+    assert_eq!(d.capabilities["self_test"], true);
+    assert_eq!(d.capabilities["trim"], true);
+
+    assert!(platform::build_nvme_smart_snapshot(
+        "/dev/pd1",
+        &ctrl,
+        Some(&ns),
+        &vec![0u8; 512],
+        None,
+        1_700_000_000,
+    )
+    .is_none());
+
+    let mut no_temp_log = smart_log;
+    no_temp_log[1..3].copy_from_slice(&0u16.to_le_bytes());
+    let no_temp_snap = platform::build_nvme_smart_snapshot(
+        "/dev/pd1",
+        &ctrl,
+        Some(&ns),
+        &no_temp_log,
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    let no_temp_disk = model::normalise(&no_temp_snap);
+    assert!(no_temp_disk.metrics["temperature_c"].is_null());
+
+    let mut error_log = vec![0u8; 128];
+    error_log[0..8].copy_from_slice(&5u64.to_le_bytes());
+    error_log[8..10].copy_from_slice(&0u16.to_le_bytes());
+    error_log[10..12].copy_from_slice(&0x0021u16.to_le_bytes());
+    error_log[12..14].copy_from_slice(&0x2002u16.to_le_bytes());
+    error_log[16..24].copy_from_slice(&98_765u64.to_le_bytes());
+    error_log[24..28].copy_from_slice(&1u32.to_le_bytes());
+
+    let mut self_test_log = vec![0u8; 564];
+    for i in 0..20 {
+        self_test_log[4 + i * 28] = 0x0f;
+    }
+    self_test_log[0] = 0;
+    self_test_log[1] = 0;
+    self_test_log[4] = 1 << 4;
+    self_test_log[8..16].copy_from_slice(&500u64.to_le_bytes());
+    self_test_log[4 + 28] = (2 << 4) | 7;
+    self_test_log[4 + 28 + 2] = 0x02;
+    self_test_log[4 + 28 + 4..4 + 28 + 12].copy_from_slice(&450u64.to_le_bytes());
+    self_test_log[4 + 28 + 16..4 + 28 + 24].copy_from_slice(&4096u64.to_le_bytes());
+
+    let logs = platform::build_nvme_logs_snapshot(Some(&error_log), Some(&self_test_log)).unwrap();
+    let err_table = logs["nvme_error_information_log"]["table"]
+        .as_array()
+        .unwrap();
+    assert_eq!(err_table.len(), 1);
+    assert_eq!(err_table[0]["error_count"], 5);
+    assert_eq!(err_table[0]["lba"]["value"], 98_765);
+    assert_eq!(err_table[0]["status_field"]["string"], "0x2002");
+
+    let st_table = logs["nvme_self_test_log"]["table"].as_array().unwrap();
+    assert_eq!(st_table.len(), 2);
+    assert_eq!(st_table[0]["self_test_code"]["value"], 1);
+    assert_eq!(st_table[0]["self_test_result"]["value"], 0);
+    assert_eq!(st_table[1]["self_test_code"]["value"], 2);
+    assert_eq!(st_table[1]["self_test_result"]["value"], 7);
+    assert_eq!(st_table[1]["lba"], 4096);
+}
+
+#[test]
+fn smartctl_crash_errors_format_ntstatus_hex_and_group_repeated_targets() {
+    let fastfail = platform::format_smartctl_invalid_json_error(3_221_226_505, "");
+    assert!(fastfail.contains("0xC0000409"));
+    assert!(fastfail.contains("3221226505"));
+
+    let access_violation = platform::format_smartctl_invalid_json_error(0xC000_0005, "");
+    assert!(access_violation.contains("0xC0000005"));
+    assert!(access_violation.contains("3221225477"));
+
+    assert_eq!(
+        platform::format_smartctl_invalid_json_error(2, "\n  Access denied  \nsecond line"),
+        "smartctl geçerli JSON döndürmedi (kod 2): Access denied"
+    );
+    assert_eq!(
+        platform::format_smartctl_invalid_json_error(2, "   \n  "),
+        "smartctl geçerli JSON döndürmedi (kod 2)."
+    );
+
+    let grouped = ssd_sentinel_core::core::format_probe_failures(
+        &[
+            ("/dev/pd0".into(), fastfail.clone()),
+            ("/dev/pd1".into(), fastfail.clone()),
+            ("/dev/pd2".into(), fastfail.clone()),
+        ],
+        &[fastfail.clone(), fastfail.clone()],
+    );
+    assert_eq!(
+        grouped,
+        vec![format!("/dev/pd0, /dev/pd1, /dev/pd2: {fastfail}")]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn live_native_nvme_fallback_recovers_nvme_drives_when_smartctl_fails() {
+    let stop = AtomicBool::new(false);
+    let inv = platform::inventory(&stop).unwrap();
+    let nvme_numbers: Vec<u32> = inv["disks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["bus_type"] == 17)
+        .filter_map(|d| d["number"].as_u64().and_then(|n| u32::try_from(n).ok()))
+        .collect();
+    if nvme_numbers.is_empty() {
+        return;
+    }
+
+    for &num in &nvme_numbers {
+        let dev = format!("/dev/pd{num}");
+        let snap = platform::native_nvme_smart_snapshot(num, &dev)
+            .unwrap_or_else(|| panic!("expected native NVMe snapshot for {dev}"));
+        let mut disk = model::normalise(&snap);
+        assert!(disk.stable_identity, "{dev} must have stable identity");
+        assert!(!disk.read_incomplete, "{dev} must have complete SMART read");
+        assert_eq!(disk.protocol.as_deref(), Some("NVMe"));
+        platform::attach_volumes(std::slice::from_mut(&mut disk), &inv);
+        assert_eq!(
+            disk.os_disk_number,
+            Some(u64::from(num)),
+            "{dev} must map back to PhysicalDrive{num}"
+        );
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let core = Core::new(Config {
+        smartctl: "nonexistent-smartctl-for-fallback-test.exe".into(),
+        data_dir: tmp.path().into(),
+        snapshot_dir: None,
+    })
+    .unwrap();
+    core.refresh_now().unwrap();
+    let state = core.state();
+    assert_eq!(state["stale"], false);
+    let disks = core.disks().unwrap();
+    for num in nvme_numbers {
+        assert!(
+            disks
+                .iter()
+                .any(|d| d.os_disk_number == Some(u64::from(num)) && !d.read_incomplete),
+            "expected PhysicalDrive{num} to be recovered when smartctl fails"
+        );
+    }
+}

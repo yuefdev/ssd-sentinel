@@ -218,6 +218,34 @@ pub fn deduplicate_live_aliases_lang(
     Ok(kept)
 }
 
+pub fn format_probe_failures(
+    device_errors: &[(String, String)],
+    scan_notes: &[String],
+) -> Vec<String> {
+    let mut grouped: Vec<(Vec<String>, String)> = Vec::new();
+    let mut seen_errors: HashSet<&str> = HashSet::new();
+    for (dev, err) in device_errors {
+        seen_errors.insert(err.as_str());
+        if let Some((devs, _)) = grouped.iter_mut().find(|(_, existing)| existing == err) {
+            if !devs.iter().any(|d| d == dev) {
+                devs.push(dev.clone());
+            }
+        } else {
+            grouped.push((vec![dev.clone()], err.clone()));
+        }
+    }
+    let mut out: Vec<String> = grouped
+        .into_iter()
+        .map(|(devs, err)| format!("{}: {err}", devs.join(", ")))
+        .collect();
+    for note in scan_notes {
+        if !seen_errors.contains(note.as_str()) && !out.iter().any(|existing| existing == note) {
+            out.push(note.clone());
+        }
+    }
+    out
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 fn inventory_pd_targets(inventory: &Value) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
@@ -422,7 +450,7 @@ impl Core {
         {
             return Err(crate::process::CANCELLED.into());
         }
-        let mut chosen = if let Some(_k) = kind {
+        let smart_res = if let Some(_k) = kind {
             let need_retry = match &first {
                 Err(_) => true,
                 Ok(snap) => {
@@ -461,7 +489,33 @@ impl Core {
             }
         } else {
             first
-        }?;
+        };
+        let mut chosen = match smart_res {
+            Ok(snap) => {
+                if snap["smartctl"]["exit_status"].as_u64().unwrap_or(7) & 7 != 0
+                    && snap["nvme_smart_health_information_log"].is_null()
+                {
+                    if let Some(native) = platform::parse_pd_disk_number(name)
+                        .and_then(|disk_num| platform::native_nvme_smart_snapshot(disk_num, name))
+                    {
+                        native
+                    } else {
+                        snap
+                    }
+                } else {
+                    snap
+                }
+            }
+            Err(err) => {
+                if let Some(native) = platform::parse_pd_disk_number(name)
+                    .and_then(|disk_num| platform::native_nvme_smart_snapshot(disk_num, name))
+                {
+                    native
+                } else {
+                    return Err(err);
+                }
+            }
+        };
         if !chosen["device"].is_object() {
             chosen["device"] = json!({});
         }
@@ -475,6 +529,42 @@ impl Core {
             chosen["device"]["type"] = json!(kind.unwrap_or("auto"));
         }
         Ok(chosen)
+    }
+
+    pub(crate) fn read_disk_smart(
+        &self,
+        disk: &Disk,
+        cancel: &AtomicBool,
+        args_prefix: &[&str],
+    ) -> Result<Value, String> {
+        let mut args: Vec<String> = args_prefix.iter().map(|s| (*s).to_owned()).collect();
+        if !disk.device_type.is_empty() && disk.device_type != "auto" {
+            args.push("-d".into());
+            args.push(disk.device_type.clone());
+        }
+        args.push(disk.device.clone());
+        match platform::smart(&self.config.smartctl, &args, cancel) {
+            Ok(snap) => {
+                if snap["smartctl"]["exit_status"].as_u64().unwrap_or(7) & 7 != 0
+                    && snap["nvme_smart_health_information_log"].is_null()
+                {
+                    if let Some(native) = platform::native_nvme_smart_snapshot_for_disk(disk) {
+                        return Ok(native);
+                    }
+                }
+                Ok(snap)
+            }
+            Err(err) => {
+                if cancel.load(Ordering::SeqCst) || err == crate::process::CANCELLED {
+                    return Err(crate::process::CANCELLED.into());
+                }
+                if let Some(native) = platform::native_nvme_smart_snapshot_for_disk(disk) {
+                    Ok(native)
+                } else {
+                    Err(err)
+                }
+            }
+        }
     }
 
     fn collect(&self) -> Result<(), String> {
@@ -561,16 +651,30 @@ impl Core {
                     Ok(scan) if scan["smartctl"]["exit_status"].as_u64().unwrap_or(0) & 1 == 0 => {
                         let (t2, n2) = parse_scan_devices(&scan);
                         targets = t2;
-                        scan_notes.extend(n2);
+                        for note in n2 {
+                            if !scan_notes.iter().any(|existing| existing == &note) {
+                                scan_notes.push(note);
+                            }
+                        }
                     }
-                    Ok(scan) => scan_notes.push(format!(
-                        "{} {}",
-                        self.t("--scan çıkış kodu", "--scan exit code"),
-                        scan["smartctl"]["exit_status"]
-                    )),
-                    Err(e) => scan_notes.push(e),
+                    Ok(scan) => {
+                        let note = format!(
+                            "{} {}",
+                            self.t("--scan çıkış kodu", "--scan exit code"),
+                            scan["smartctl"]["exit_status"]
+                        );
+                        if !scan_notes.iter().any(|existing| existing == &note) {
+                            scan_notes.push(note);
+                        }
+                    }
+                    Err(e) => {
+                        if !scan_notes.iter().any(|existing| existing == &e) {
+                            scan_notes.push(e);
+                        }
+                    }
                 }
             }
+            let mut device_errors: Vec<(String, String)> = Vec::new();
             let mut used_pd_fallback = false;
             if targets.is_empty() {
                 #[cfg(target_os = "linux")]
@@ -593,7 +697,7 @@ impl Core {
                         if self.stop.load(Ordering::SeqCst) || e == crate::process::CANCELLED {
                             return Err(crate::process::CANCELLED.into());
                         }
-                        skipped_warnings.push(format!("{name}: {e}"));
+                        device_errors.push((name, e));
                     }
                 }
             }
@@ -612,11 +716,33 @@ impl Core {
                             if self.stop.load(Ordering::SeqCst) || e == crate::process::CANCELLED {
                                 return Err(crate::process::CANCELLED.into());
                             }
-                            skipped_warnings.push(format!("{name}: {e}"));
+                            device_errors.push((name, e));
                         }
                     }
                 }
             }
+            #[cfg(windows)]
+            if !used_pd_fallback && !device_errors.is_empty() && !snapshots.is_empty() {
+                let strict_now = self.strict_health.load(Ordering::SeqCst);
+                let mut seen_ids: HashSet<String> = snapshots
+                    .iter()
+                    .map(|s| model::normalise_with_mode(s, strict_now).id)
+                    .collect();
+                for (name, _) in inventory_pd_targets(&inv_val) {
+                    if self.stop.load(Ordering::SeqCst) {
+                        return Err(crate::process::CANCELLED.into());
+                    }
+                    if let Some(native) = platform::parse_pd_disk_number(&name)
+                        .and_then(|disk_num| platform::native_nvme_smart_snapshot(disk_num, &name))
+                    {
+                        let id = model::normalise_with_mode(&native, strict_now).id;
+                        if seen_ids.insert(id) {
+                            snapshots.push(native);
+                        }
+                    }
+                }
+            }
+            let mut extra_warnings: Vec<String> = Vec::new();
             #[cfg(target_os = "linux")]
             {
                 let any_incomplete = snapshots
@@ -650,7 +776,7 @@ impl Core {
                     let fallback =
                         crate::platform_linux::synthesize_sysfs_fallback_snapshots(&inv_val);
                     if !fallback.is_empty() {
-                        skipped_warnings.push(
+                        extra_warnings.push(
                             self.t(
                                 "smartctl veya UDisks2 SMART verisi okunamadı; salt-okunur çekirdek envanteri gösteriliyor. Tam SMART için Polkit yetkisi verin veya smartmontools kurun.",
                                 "Could not read SMART from smartctl or UDisks2; showing kernel block inventory. Authenticate via Polkit or install smartmontools for full SMART telemetry.",
@@ -661,9 +787,10 @@ impl Core {
                     }
                 }
             }
+            #[cfg(not(target_os = "linux"))]
+            let _ = &mut extra_warnings;
             if snapshots.is_empty() {
-                let mut combined = skipped_warnings;
-                combined.extend(scan_notes);
+                let combined = format_probe_failures(&device_errors, &scan_notes);
                 return Err(if combined.is_empty() {
                     self.t(
                         "Okunabilir SMART aygıtı bulunamadı.",
@@ -674,6 +801,8 @@ impl Core {
                     combined.join(" ")
                 });
             }
+            skipped_warnings = format_probe_failures(&device_errors, &[]);
+            skipped_warnings.extend(extra_warnings);
             inventory = inv_val;
         }
         if self.stop.load(Ordering::SeqCst) {
@@ -1106,9 +1235,7 @@ impl Core {
             target.push(disk.device_type.clone());
         }
         target.push(disk.device.clone());
-        let mut args = vec!["-i".into()];
-        args.extend(target.clone());
-        let current = platform::smart(&self.config.smartctl, &args, &self.stop)?;
+        let current = self.read_disk_smart(&disk, &self.stop, &["-i"])?;
         if normalise(&current).id != disk.id
             || current["smartctl"]["exit_status"].as_u64().unwrap_or(7) & 7 != 0
         {
@@ -1122,8 +1249,19 @@ impl Core {
         if action == "logs" {
             let mut args = vec!["-a".into()];
             args.extend(target);
-            return platform::smart(&self.config.smartctl, &args, &self.stop)
-                .map(|s| Self::logs(&s, self.is_en()));
+            return match platform::smart(&self.config.smartctl, &args, &self.stop) {
+                Ok(snap) => Ok(Self::logs(&snap, self.is_en())),
+                Err(err) => {
+                    if self.stop.load(Ordering::SeqCst) || err == crate::process::CANCELLED {
+                        return Err(crate::process::CANCELLED.into());
+                    }
+                    if let Some(native) = platform::native_nvme_logs_snapshot_for_disk(&disk) {
+                        Ok(Self::logs(&native, self.is_en()))
+                    } else {
+                        Err(err)
+                    }
+                }
+            };
         }
         let inventory = platform::inventory(&self.stop)?;
         platform::verify_disk_mapping(&self.disks()?, &disk, &inventory)?;
