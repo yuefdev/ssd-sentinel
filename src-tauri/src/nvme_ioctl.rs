@@ -381,7 +381,7 @@ pub fn parse_ata_smart_data(
 
 fn decode_ata_swapped_ascii(bytes: &[u8]) -> Option<String> {
     let mut out = Vec::with_capacity(bytes.len());
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let a = pair[1];
         let b = pair[0];
         if (0x20..=0x7e).contains(&a) {
@@ -1525,7 +1525,7 @@ mod tests {
     fn encode_ata_swapped_field(dst: &mut [u8], text: &str) {
         dst.fill(b' ');
         let bytes = text.as_bytes();
-        for (i, chunk) in dst.chunks_exact_mut(2).enumerate() {
+        for (i, chunk) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let c0 = *bytes.get(i * 2).unwrap_or(&b' ');
             let c1 = *bytes.get(i * 2 + 1).unwrap_or(&b' ');
             chunk[0] = c1;
