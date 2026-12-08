@@ -243,14 +243,18 @@ fn dir_device_id(path: &Path, meta: &Metadata) -> Option<u64> {
 }
 
 fn crosses_dir_boundary(root_dev: Option<u64>, child_path: &Path, child_meta: &Metadata) -> bool {
-    if cow_fs::crosses_subvolume_boundary(root_dev, child_path, child_meta) {
-        return true;
-    }
     #[cfg(windows)]
-    if let (Some(expected), Some(actual)) = (root_dev, dir_device_id(child_path, child_meta)) {
-        return actual != expected;
+    {
+        cow_fs::crosses_subvolume_boundary(root_dev, child_path, child_meta)
+            || matches!(
+                (root_dev, dir_device_id(child_path, child_meta)),
+                (Some(expected), Some(actual)) if actual != expected
+            )
     }
-    false
+    #[cfg(not(windows))]
+    {
+        cow_fs::crosses_subvolume_boundary(root_dev, child_path, child_meta)
+    }
 }
 
 fn root_display_name(root: &Path) -> String {
