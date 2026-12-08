@@ -113,8 +113,8 @@ Phase 2 reduces friction for external contributors across the ~61k-line codebase
   - Inspect `st_nlink > 1` (and Win32 `BY_HANDLE_FILE_INFORMATION` on Windows), deduplicate `(dev, ino)` inode byte counts, detect Btrfs subvolume boundaries (`BTRFS_SUPER_MAGIC` / `ino == 256`), and probe CoW reflink (`FICLONE`) capability before calculating reclaimable space or relocating directories.
 - [x] **Automatic USB-SATA / USB-NVMe `smartctl` `-d` Bridge Auto-Probing & SQLite Cache (`src-tauri/src/usb_bridge.rs`, `store.rs`, `core.rs`)**:
   - Ordered probing across `sat`, `sat,12`, `sntjmicron`, `sntrealtek`, `sntasmedia`, `usbjmicron`, `usbcypress`, `usbsunplus` with TTL-backed SQLite caching (`usb_bridge_cache`) and automatic invalidation fallback.
-- [ ] **Read-Only Space Breakdown**:
-  - Fast read-only `$MFT`/parallel-walk space treemap across drives and mount points.
+- [x] **Read-Only Space Breakdown (`src-tauri/src/space_map.rs`, `--cli space`)**:
+  - Fast strictly read-only parallel space analyzer & bounded-depth treemap builder reusing `cow_fs::HardlinkTracker` `(dev, ino)` deduplication, `--same-fs` mount/Btrfs subvolume boundary detection, non-following symlink loop protection, top largest directories/files ranking, and extension/category breakdown (`--cli space --path <DIR> --depth <N> --top <N> --same-fs --json`).
 
 ---
 

@@ -104,7 +104,7 @@
     <h1>SSD Sentinel CLI — Monitoring Gates, JSON Telemetry &amp; Diagnostics</h1>
 
     <div class="answer-box">
-      <p><strong>Direct Answer:</strong> Use <code>ssd-sentinel-cli</code> (Windows console binary) or <code>ssd-sentinel --cli</code> (Linux single binary) to inspect drive health, run Nagios/systemd threshold gates (<code>check</code>), run continuous webhook alerts (<code>watch</code>), expose Prometheus <code>/metrics</code> (<code>exporter</code>), capture live I/O performance (<code>perf</code>), scan developer caches (<code>dev</code>), export redacted reports (<code>report --redact</code>), or run confirmed Direct-I/O benchmarks (<code>bench --confirm</code>) without opening a GUI window.</p>
+      <p><strong>Direct Answer:</strong> Use <code>ssd-sentinel-cli</code> (Windows console binary) or <code>ssd-sentinel --cli</code> (Linux single binary) to inspect drive health, run Nagios/systemd threshold gates (<code>check</code>), run continuous webhook alerts (<code>watch</code>), expose Prometheus <code>/metrics</code> (<code>exporter</code>), compute parallel read-only space breakdowns (<code>space</code>), capture live I/O performance (<code>perf</code>), scan developer caches (<code>dev</code>), export redacted reports (<code>report --redact</code>), or run confirmed Direct-I/O benchmarks (<code>bench --confirm</code>) without opening a GUI window.</p>
     </div>
 
     <section>
@@ -132,7 +132,10 @@ ssd-sentinel-cli watch --interval 60 --webhook https://discord.com/api/webhooks/
 # 7. Lightweight Prometheus /metrics &amp; /healthz exporter on localhost:9477
 ssd-sentinel-cli exporter --bind 127.0.0.1:9477 --interval 30
 
-# 8. Direct-I/O benchmark (requires explicit --confirm per Safety Invariant S1)
+# 8. Parallel read-only space breakdown with hardlink deduplication
+ssd-sentinel-cli space --path . --depth 3 --top 15 --same-fs --json
+
+# 9. Direct-I/O benchmark (requires explicit --confirm per Safety Invariant S1)
 ssd-sentinel-cli bench /tmp --size-mib 256 --confirm</code></pre>
       </div>
     </section>
@@ -167,6 +170,11 @@ ssd-sentinel-cli bench /tmp --size-mib 256 --confirm</code></pre>
             <tr>
               <td><code>exporter [--bind ADDR] [--interval S] [--once]</code></td>
               <td>Zero-dependency Prometheus <code>/metrics</code> &amp; <code>/healthz</code> server + Grafana template</td>
+              <td>Strictly read-only</td>
+            </tr>
+            <tr>
+              <td><code>space [--path DIR] [--depth N] [--top N] [--same-fs] [--json]</code></td>
+              <td>Parallel directory space treemap, hardlink deduplication, and extension/category breakdown</td>
               <td>Strictly read-only</td>
             </tr>
             <tr>

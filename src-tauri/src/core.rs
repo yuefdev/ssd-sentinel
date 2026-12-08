@@ -2137,6 +2137,29 @@ impl Core {
         Ok(res)
     }
 
+    pub fn analyze_space_breakdown(
+        &self,
+        path: &str,
+        max_depth: usize,
+        top_limit: usize,
+        same_filesystem: bool,
+    ) -> Result<Value, String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err("Path cannot be empty.".into());
+        }
+        let report = crate::space_map::analyze_space(
+            std::path::Path::new(trimmed),
+            crate::space_map::SpaceScanOptions {
+                max_depth,
+                top_limit,
+                same_filesystem,
+                ..Default::default()
+            },
+        )?;
+        serde_json::to_value(report).map_err(|e| e.to_string())
+    }
+
     pub fn analyze_dev_workspace(
         &self,
         disk_id: &str,

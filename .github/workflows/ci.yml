@@ -109,7 +109,14 @@ jobs:
             throw "Unexpected exporter --once Prometheus output"
           }
 
-          Write-Host "ssd-sentinel-cli Windows smoke passed (status disks=$($statusParsed.disks.Count), check exit=$($checkParsed.exit_code), watch+exporter OK)"
+          $spaceJson = & ./src-tauri/target/debug/ssd-sentinel-cli.exe space --path . --depth 2 --top 5 --json
+          if ($LASTEXITCODE -ne 0) { throw "ssd-sentinel-cli space failed ($LASTEXITCODE)" }
+          $spaceParsed = ($spaceJson -join "`n") | ConvertFrom-Json
+          if ($spaceParsed.deduplicated_bytes -le 0 -or -not $spaceParsed.tree -or -not $spaceParsed.top_dirs -or $spaceParsed.top_dirs.Count -le 0) {
+            throw "Unexpected space JSON payload"
+          }
+
+          Write-Host "ssd-sentinel-cli Windows smoke passed (status disks=$($statusParsed.disks.Count), check exit=$($checkParsed.exit_code), watch+exporter+space OK)"
           $global:LASTEXITCODE = 0
           exit 0
 
@@ -270,6 +277,8 @@ jobs:
           grep -q '^ssd_sentinel_up 1$' <<<"$exporter_out"
           grep -q '^ssd_sentinel_drives_total 3$' <<<"$exporter_out"
           ./src-tauri/target/release/ssd-sentinel-cli exporter --snapshot-dir=src-tauri/tests/fixtures --once | grep -q 'ssd_sentinel_drive_temperature_celsius{'
+          ./src-tauri/target/release/ssd-sentinel --cli space --path . --depth 2 --top 5 --json | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (!d || d.deduplicated_bytes <= 0 || !d.tree || !Array.isArray(d.top_dirs) || d.top_dirs.length === 0) process.exit(1);'
+          ./src-tauri/target/release/ssd-sentinel-cli space --path . --depth 2 --top 5 --json | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (!d || d.deduplicated_bytes <= 0 || !d.tree) process.exit(1);'
 
       - name: Install Linux packaging tools (rpm, desktop-file-utils)
         run: |

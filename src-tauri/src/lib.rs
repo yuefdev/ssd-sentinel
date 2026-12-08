@@ -24,6 +24,7 @@ pub mod platform_linux;
 pub mod process;
 pub mod recovery;
 pub mod report;
+pub mod space_map;
 pub mod store;
 pub mod surface_heal;
 pub mod surface_triage;

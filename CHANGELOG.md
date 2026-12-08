@@ -5,6 +5,8 @@ All notable changes to **SSD Sentinel** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Read-Only Parallel Space Breakdown (`src-tauri/src/space_map.rs`, `--cli space`):**
+  - Added strictly read-only multi-threaded directory/file space analyzer & bounded-depth treemap (`--cli space [--path <DIR>] [--depth <N>] [--top <N>] [--same-fs] [--json]` and `Core::analyze_space_breakdown`) reusing `cow_fs::HardlinkTracker` `(dev, ino)` deduplication, mount/Btrfs subvolume boundary checks (`--same-fs`), symlink loop immunity (`symlink_metadata`), top directories/files ranking, and extension/category summaries.
 - **Native Linux NVMe & ATA `ioctl` SMART (`src-tauri/src/nvme_ioctl.rs`):**
   - Added strictly read-only Linux `NVME_IOCTL_ADMIN_CMD` (NVMe SMART/Health Log Page `0x02`, Error Info `0x01`, Self-Test `0x06`, Identify Controller/Namespace) and `SG_IO` (`0x2285`) ATA PASS-THROUGH(16) (`SMART READ DATA` `0xD0`, `SMART READ THRESHOLDS` `0xD1`, `SMART RETURN STATUS` `0xDA`, `IDENTIFY DEVICE` `0xEC`) telemetry with 512-byte ATA checksum validation, strict `/dev/nvme*n*` / `/dev/sd*` + `S_IFBLK` checks in `linux_priv.rs`, and automatic fallback to `smartctl` / `usb_bridge` for USB bridges, RAID controllers, `ENOTTY`/`EINVAL`, and unprivileged sessions (`EACCES`/`EPERM`).
 - **CoW, Hardlink & Btrfs Subvolume Awareness (`src-tauri/src/cow_fs.rs`):**

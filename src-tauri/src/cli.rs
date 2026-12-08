@@ -1,6 +1,6 @@
 use crate::{
     core::{Config, Core, JobRequest},
-    dev_workspace, exporter, monitor, paths, platform, report, tiering,
+    dev_workspace, exporter, monitor, paths, platform, report, space_map, tiering,
 };
 use serde_json::{json, Value};
 use std::{
@@ -140,6 +140,9 @@ fn positional_args(args: &[String]) -> Vec<String> {
                 | "--telegram-chat-id"
                 | "--cooldown"
                 | "--bind"
+                | "--path"
+                | "--depth"
+                | "--top"
         ) {
             if args.get(i + 1).is_some_and(|v| !v.starts_with("--")) {
                 i += 2;
@@ -320,6 +323,7 @@ CLI SUBCOMMANDS:
     exporter [--bind <ADDR>] [--interval <SEC>] [--warn-temp <C>] [--crit-temp <C>]
              [--min-health <PCT>] [--once] [--snapshot-dir <DIR>] [--data-dir <DIR>]
              [--smartctl <PATH>] [--portable]
+    space    [--path <DIR>] [--depth <N>] [--top <N>] [--same-fs] [--json]
     perf     [--json]
     smart    <DISK_ID> [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
     bench    <MOUNT_OR_LETTER> [--size-mib <N>] [--confirm] [--json] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
@@ -455,6 +459,66 @@ pub fn run(args: &[String]) -> i32 {
                 }
                 Err(e) => {
                     eprintln!("perf failed: {e}");
+                    code = 1;
+                }
+            }
+        }
+        "space" => {
+            let path_opt = match find_flag_value(args, "--path") {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            };
+            let target = path_opt
+                .as_deref()
+                .or_else(|| pos.get(1).map(String::as_str))
+                .unwrap_or(".");
+            let depth = match parse_u64_flag(args, "--depth", 3) {
+                Ok(n) if n >= 1 => usize::try_from(n).unwrap_or(64),
+                Ok(_) => {
+                    eprintln!("--depth must be >= 1");
+                    return 2;
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            };
+            let top = match parse_u64_flag(args, "--top", 15) {
+                Ok(n) if n >= 1 => usize::try_from(n).unwrap_or(256),
+                Ok(_) => {
+                    eprintln!("--top must be >= 1");
+                    return 2;
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            };
+            let same_fs = has_flag(args, "--same-fs");
+            match space_map::analyze_space(
+                std::path::Path::new(target),
+                space_map::SpaceScanOptions {
+                    max_depth: depth,
+                    top_limit: top,
+                    same_filesystem: same_fs,
+                    ..Default::default()
+                },
+            ) {
+                Ok(report) => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&report).unwrap_or_default()
+                        );
+                    } else {
+                        print!("{}", space_map::format_text_report(&report));
+                    }
+                }
+                Err(e) => {
+                    eprintln!("space breakdown failed: {e}");
                     code = 1;
                 }
             }
@@ -1219,6 +1283,47 @@ mod tests {
                 "--crit-temp=30"
             ])),
             3
+        );
+    }
+
+    #[test]
+    fn space_subcommand_parses_flags_and_validates_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_sub = tmp.path().join("src");
+        fs::create_dir_all(&dir_sub).unwrap();
+        fs::write(dir_sub.join("lib.rs"), b"pub fn hi() {}\n").unwrap();
+        let path_str = tmp.path().to_string_lossy().into_owned();
+
+        let ok_args = vecs(&[
+            "space",
+            "--path",
+            &path_str,
+            "--depth=2",
+            "--top",
+            "5",
+            "--same-fs",
+            "--json",
+        ]);
+        assert_eq!(positional_args(&ok_args), vec!["space"]);
+        assert_eq!(run(&ok_args), 0);
+
+        let text_args = vecs(&["space", &format!("--path={path_str}")]);
+        assert_eq!(run(&text_args), 0);
+
+        assert_eq!(
+            run(&vecs(&["space", "--path", &path_str, "--depth", "0"])),
+            2
+        );
+        assert_eq!(run(&vecs(&["space", "--path", &path_str, "--top=0"])), 2);
+        assert_eq!(run(&vecs(&["space", "--path="])), 2);
+        assert_eq!(
+            run(&vecs(&[
+                "space",
+                "--path",
+                &tmp.path().join("missing-dir").to_string_lossy(),
+                "--json"
+            ])),
+            1
         );
     }
 }
