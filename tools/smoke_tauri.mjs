@@ -181,10 +181,10 @@ try {
           return structuredClone(
             window.__fixture.mockUpdate || {
               repo: "yuefdev/ssd-sentinel",
-              current: "1.12.0",
+              current: "1.12.1",
               status: "up_to_date",
-              latest: "v1.12.0",
-              url: "https://github.com/yuefdev/ssd-sentinel/releases/tag/v1.12.0",
+              latest: "v1.12.1",
+              url: "https://github.com/yuefdev/ssd-sentinel/releases/tag/v1.12.1",
               download_url: null,
               asset_name: null,
               asset_size: null,
@@ -2050,7 +2050,7 @@ try {
   await page.evaluate(() => {
     window.__fixture.mockUpdate = {
       repo: "yuefdev/ssd-sentinel",
-      current: "1.12.0",
+      current: "1.12.1",
       status: "update_available",
       latest: "v2.0.0",
       url: "https://github.com/yuefdev/ssd-sentinel/releases/tag/v2.0.0",
@@ -2595,21 +2595,21 @@ try {
               case "check_updates":
                 return {
                   repo: "yuefdev/ssd-sentinel",
-                  current: "1.12.0",
+                  current: "1.12.1",
                   status: "update_available",
                   portable: true,
                   asset_kind: "portable_zip",
-                  latest: "v1.12.0",
-                  url: "https://github.com/yuefdev/ssd-sentinel/releases/tag/v1.12.0",
+                  latest: "v1.12.1",
+                  url: "https://github.com/yuefdev/ssd-sentinel/releases/tag/v1.12.1",
                   download_url:
-                    "https://github.com/yuefdev/ssd-sentinel/releases/download/v1.12.0/SSD-Sentinel_1.12.0_x64-portable.zip",
-                  asset_name: "SSD-Sentinel_1.12.0_x64-portable.zip",
+                    "https://github.com/yuefdev/ssd-sentinel/releases/download/v1.12.1/SSD-Sentinel_1.12.1_x64-portable.zip",
+                  asset_name: "SSD-Sentinel_1.12.1_x64-portable.zip",
                   asset_size: 9_000_000,
                   sha256_url:
-                    "https://github.com/yuefdev/ssd-sentinel/releases/download/v1.12.0/SHA256SUMS.txt",
+                    "https://github.com/yuefdev/ssd-sentinel/releases/download/v1.12.1/SHA256SUMS.txt",
                   notes: null,
-                  message: "Yeni sürüm mevcut: v1.12.0",
-                  message_en: "A new version is available: v1.12.0",
+                  message: "Yeni sürüm mevcut: v1.12.1",
+                  message_en: "A new version is available: v1.12.1",
                 };
               case "analyze_storage_tiering":
                 return {

@@ -227,7 +227,7 @@ npm run tauri -- build --bundles nsis
 
 Looking for a **free, open-source alternative to CrystalDiskInfo or Hard Disk Sentinel** on Windows or Linux? **SSD Sentinel** unifies live SMART monitoring, endurance forecasting, raw Direct-I/O benchmarking, LBA surface diagnostics, and read-only file recovery behind a hardware-protective **Default Read-Only Guard**.
 
-| Capability | SSD Sentinel (`v1.12.0+`) | CrystalDiskInfo | Hard Disk Sentinel |
+| Capability | SSD Sentinel (`v1.12.1+`) | CrystalDiskInfo | Hard Disk Sentinel |
 |---|---|---|---|
 | **Platforms & License** | **Windows 10/11 + Native Rust Linux + CLI** (**MIT**; `smartctl` GPLv2+) | Windows only (**MIT**) | Windows + Linux CLI (Commercial; Free trial / Paid Pro) |
 | **Ads & Hidden Telemetry** | **Zero ads, zero telemetry, offline-first** | Clean open-source (themed editions available) | No telemetry |
@@ -255,7 +255,7 @@ Install SSD Sentinel, leave the **Write Guard** locked for pure read-only inspec
 Yes. Every fresh install boots with `read_only_guard = true` enforced in Rust (`src-tauri/src/core.rs`), blocking benchmarks, repairs, tiering, and system policy writes until you explicitly unlock the guard and approve a structured Dry-Run execution manifest. You can also test the full interface with zero physical disk access using `--snapshot-dir .\src-tauri\tests\fixtures`.
 
 **Why does Windows SmartScreen warn on the installer?**
-Community installers do not currently use a paid commercial Authenticode certificate. Always verify the downloaded `.exe` against `SHA256SUMS.txt` or `gh attestation verify "SSD-Sentinel_1.12.0_x64-setup.exe" --owner yuefdev` before running, or read the full [FAQ](https://yuefdev.github.io/ssd-sentinel/faq/).
+Community installers do not currently use a paid commercial Authenticode certificate. Always verify the downloaded `.exe` against `SHA256SUMS.txt` or `gh attestation verify "SSD-Sentinel_1.12.1_x64-setup.exe" --owner yuefdev` before running, or read the full [FAQ](https://yuefdev.github.io/ssd-sentinel/faq/).
 
 ---
 

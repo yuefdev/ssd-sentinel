@@ -117,6 +117,445 @@ pub fn powershell(
     Ok(value)
 }
 
+fn hex_bytes(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn clean_ascii(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if b == 0 {
+            break;
+        }
+        if (0x20..=0x7E).contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push(' ');
+        }
+    }
+    out.trim().to_owned()
+}
+
+pub fn format_smartctl_invalid_json_error(code: u32, stderr: &str) -> String {
+    if code == 0xC000_0409 {
+        return "smartctl.exe beklenmedik biçimde sonlandı (0xC0000409 / kod 3221226505); Windows Exploit Protection, güvenlik yazılımı veya depolama sürücüsü çakışması olabilir.".into();
+    }
+    if code >= 0x8000_0000 {
+        let hex = format!("0x{code:08X}");
+        return format!("smartctl.exe beklenmedik biçimde sonlandı ({hex} / kod {code}).");
+    }
+    let detail: String = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+        .chars()
+        .take(160)
+        .collect();
+    if detail.is_empty() {
+        format!("smartctl geçerli JSON döndürmedi (kod {code}).")
+    } else {
+        format!("smartctl geçerli JSON döndürmedi (kod {code}): {detail}")
+    }
+}
+
+pub fn parse_pd_disk_number(device: &str) -> Option<u32> {
+    device
+        .strip_prefix("/dev/pd")
+        .and_then(|s| s.parse::<u32>().ok())
+}
+
+fn le_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+    let slice = bytes.get(offset..offset + 2)?;
+    Some(u16::from_le_bytes([slice[0], slice[1]]))
+}
+
+fn le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn le_u64(bytes: &[u8], offset: usize) -> Option<u64> {
+    let slice: [u8; 8] = bytes.get(offset..offset + 8)?.try_into().ok()?;
+    Some(u64::from_le_bytes(slice))
+}
+
+fn le_u128(bytes: &[u8], offset: usize) -> Option<u128> {
+    let slice: [u8; 16] = bytes.get(offset..offset + 16)?.try_into().ok()?;
+    Some(u128::from_le_bytes(slice))
+}
+
+fn json_u128(val: u128) -> Value {
+    u64::try_from(val).map_or_else(|_| json!(val), |n| json!(n))
+}
+
+/// Decodes raw NVMe Identify Controller/Namespace and SMART/Health Log Page (0x02) bytes
+/// into the `smartctl -j` schema used by `model::normalise_with_mode`.
+pub fn build_nvme_smart_snapshot(
+    device_name: &str,
+    ctrl: &[u8],
+    ns: Option<&[u8]>,
+    smart_log: &[u8],
+    fallback_disk_bytes: Option<u64>,
+    now_unix: i64,
+) -> Option<Value> {
+    if ctrl.len() < 522 || smart_log.len() < 200 {
+        return None;
+    }
+    if smart_log[..200].iter().all(|&b| b == 0) {
+        return None;
+    }
+
+    let model = clean_ascii(&ctrl[24..64]);
+    if model.is_empty() {
+        return None;
+    }
+    let serial = clean_ascii(&ctrl[4..24]);
+    let firmware = clean_ascii(&ctrl[64..72]);
+    let vid = le_u16(ctrl, 0)?;
+    let ssvid = le_u16(ctrl, 2)?;
+    let ieee_oui = u32::from(ctrl[73]) | (u32::from(ctrl[74]) << 8) | (u32::from(ctrl[75]) << 16);
+    let cntlid = le_u16(ctrl, 78)?;
+    let ver = le_u32(ctrl, 80)?;
+    let oacs = le_u16(ctrl, 256)?;
+    let wctemp_k = le_u16(ctrl, 266)?;
+    let cctemp_k = le_u16(ctrl, 268)?;
+    let tnvmcap = le_u128(ctrl, 280)?;
+    let unvmcap = le_u128(ctrl, 296)?;
+    let nn = le_u32(ctrl, 516)?;
+    let oncs = le_u16(ctrl, 520)?;
+
+    let wctemp_c = (200..=600)
+        .contains(&wctemp_k)
+        .then(|| i64::from(wctemp_k) - 273);
+    let cctemp_c = (200..=600)
+        .contains(&cctemp_k)
+        .then(|| i64::from(cctemp_k) - 273);
+
+    let mut ns_bytes: Option<u64> = None;
+    let mut logical_block_size: Option<u64> = None;
+    let mut namespaces = Vec::new();
+    if let Some(ns) = ns.filter(|buf| buf.len() >= 192) {
+        let nsze = le_u64(ns, 0)?;
+        let ncap = le_u64(ns, 8)?;
+        let nuse = le_u64(ns, 16)?;
+        let nlbaf = usize::from(ns[25]);
+        let flbas = ns[26];
+        let lbaf_idx = if nlbaf >= 16 {
+            usize::from((flbas & 0x0f) | ((flbas & 0x60) >> 1))
+        } else {
+            usize::from(flbas & 0x0f)
+        };
+        if let Some(lbaf) = le_u32(ns, 128 + lbaf_idx * 4) {
+            let lbads = (lbaf >> 16) & 0xff;
+            if (9..=20).contains(&lbads) {
+                let lba = 1u64 << lbads;
+                logical_block_size = Some(lba);
+                ns_bytes = nsze.checked_mul(lba).filter(|&v| v > 0);
+            }
+        }
+        let mut ns_obj = json!({
+            "id": 1,
+            "size": {
+                "blocks": nsze,
+                "bytes": logical_block_size.and_then(|b| nsze.checked_mul(b))
+            },
+            "capacity": {
+                "blocks": ncap,
+                "bytes": logical_block_size.and_then(|b| ncap.checked_mul(b))
+            },
+            "utilization": {
+                "blocks": nuse,
+                "bytes": logical_block_size.and_then(|b| nuse.checked_mul(b))
+            }
+        });
+        if let Some(lba) = logical_block_size {
+            ns_obj["formatted_lba_size"] = json!(lba);
+        }
+        let nguid = &ns[104..120];
+        if nguid.iter().any(|&b| b != 0) {
+            ns_obj["nguid"] = json!(hex_bytes(nguid));
+        }
+        let eui = &ns[120..128];
+        if eui.iter().any(|&b| b != 0) {
+            let oui = (u64::from(eui[0]) << 16) | (u64::from(eui[1]) << 8) | u64::from(eui[2]);
+            let ext_id = (u64::from(eui[3]) << 32)
+                | (u64::from(eui[4]) << 24)
+                | (u64::from(eui[5]) << 16)
+                | (u64::from(eui[6]) << 8)
+                | u64::from(eui[7]);
+            ns_obj["eui64"] = json!({
+                "oui": oui,
+                "ext_id": ext_id
+            });
+        }
+        namespaces.push(ns_obj);
+    }
+
+    let critical_warning = smart_log[0];
+    let temp_k = le_u16(smart_log, 1)?;
+    let temp_c = (200..=500)
+        .contains(&temp_k)
+        .then(|| i64::from(temp_k) - 273);
+    let available_spare = smart_log[3];
+    let available_spare_threshold = smart_log[4];
+    let percentage_used = smart_log[5];
+    let data_units_read = le_u128(smart_log, 32)?;
+    let data_units_written = le_u128(smart_log, 48)?;
+    let host_reads = le_u128(smart_log, 64)?;
+    let host_writes = le_u128(smart_log, 80)?;
+    let controller_busy_time = le_u128(smart_log, 96)?;
+    let power_cycles = le_u128(smart_log, 112)?;
+    let power_on_hours = le_u128(smart_log, 128)?;
+    let unsafe_shutdowns = le_u128(smart_log, 144)?;
+    let media_errors = le_u128(smart_log, 160)?;
+    let num_err_log_entries = le_u128(smart_log, 176)?;
+    let warning_temp_time = le_u32(smart_log, 192)?;
+    let critical_comp_time = le_u32(smart_log, 196)?;
+
+    let mut temperature_sensors = Vec::new();
+    for idx in 0..8 {
+        if let Some(sk) = le_u16(smart_log, 200 + idx * 2) {
+            if (200..=500).contains(&sk) {
+                temperature_sensors.push(i64::from(sk) - 273);
+            }
+        }
+    }
+
+    let mut log_obj = json!({
+        "nsid": -1,
+        "critical_warning": critical_warning,
+        "available_spare": available_spare,
+        "available_spare_threshold": available_spare_threshold,
+        "percentage_used": percentage_used,
+        "data_units_read": json_u128(data_units_read),
+        "data_units_written": json_u128(data_units_written),
+        "host_reads": json_u128(host_reads),
+        "host_writes": json_u128(host_writes),
+        "controller_busy_time": json_u128(controller_busy_time),
+        "power_cycles": json_u128(power_cycles),
+        "power_on_hours": json_u128(power_on_hours),
+        "unsafe_shutdowns": json_u128(unsafe_shutdowns),
+        "media_errors": json_u128(media_errors),
+        "num_err_log_entries": json_u128(num_err_log_entries),
+        "warning_temp_time": warning_temp_time,
+        "critical_comp_time": critical_comp_time
+    });
+    if let Some(c) = temp_c {
+        log_obj["temperature"] = json!(c);
+    }
+    if !temperature_sensors.is_empty() {
+        log_obj["temperature_sensors"] = json!(temperature_sensors);
+    }
+
+    let mut temp_obj = serde_json::Map::new();
+    if let Some(c) = temp_c {
+        temp_obj.insert("current".into(), json!(c));
+    }
+    if let Some(c) = wctemp_c {
+        temp_obj.insert("op_limit_max".into(), json!(c));
+    }
+    if let Some(c) = cctemp_c {
+        temp_obj.insert("critical_limit_max".into(), json!(c));
+    }
+
+    let capacity_bytes = ns_bytes
+        .or(fallback_disk_bytes)
+        .or_else(|| u64::try_from(tnvmcap).ok().filter(|&v| v > 0));
+
+    let mut out = json!({
+        "json_format_version": [1, 0],
+        "smartctl": {
+            "exit_status": 0,
+            "native_fallback": true,
+            "provider": "win32_nvme_ioctl"
+        },
+        "local_time": {
+            "time_t": now_unix
+        },
+        "device": {
+            "name": device_name,
+            "info_name": device_name,
+            "type": "nvme",
+            "protocol": "NVMe"
+        },
+        "model_name": model,
+        "nvme_pci_vendor": {
+            "id": vid,
+            "subsystem_id": ssvid
+        },
+        "nvme_ieee_oui_identifier": ieee_oui,
+        "nvme_controller_id": cntlid,
+        "nvme_number_of_namespaces": nn,
+        "smart_support": {
+            "available": true,
+            "enabled": true
+        },
+        "nvme_optional_admin_commands": {
+            "value": oacs,
+            "self_test": (oacs & 0x0010) != 0
+        },
+        "nvme_optional_nvm_commands": {
+            "value": oncs,
+            "dataset_management": (oncs & 0x0004) != 0
+        },
+        "trim": {
+            "supported": (oncs & 0x0004) != 0
+        },
+        "smart_status": {
+            "passed": critical_warning == 0,
+            "nvme": {
+                "value": critical_warning
+            }
+        },
+        "nvme_smart_health_information_log": log_obj,
+        "power_cycle_count": json_u128(power_cycles),
+        "power_on_time": {
+            "hours": json_u128(power_on_hours)
+        }
+    });
+    if !serial.is_empty() {
+        out["serial_number"] = json!(serial);
+    }
+    if !firmware.is_empty() {
+        out["firmware_version"] = json!(firmware);
+    }
+    if ver != 0 {
+        let major = (ver >> 16) & 0xffff;
+        let minor = (ver >> 8) & 0xff;
+        let tertiary = ver & 0xff;
+        let ver_str = if tertiary == 0 {
+            format!("{major}.{minor}")
+        } else {
+            format!("{major}.{minor}.{tertiary}")
+        };
+        out["nvme_version"] = json!({
+            "string": ver_str,
+            "value": ver
+        });
+    }
+    if !namespaces.is_empty() {
+        out["nvme_namespaces"] = Value::Array(namespaces);
+    }
+    if let Some(cap) = capacity_bytes {
+        let mut uc = json!({ "bytes": cap });
+        if let Some(lba) = logical_block_size.filter(|&b| b > 0) {
+            uc["blocks"] = json!(cap / lba);
+        }
+        out["user_capacity"] = uc;
+    }
+    if tnvmcap > 0 {
+        out["nvme_total_capacity"] = json_u128(tnvmcap);
+        out["nvme_unallocated_capacity"] = json_u128(unvmcap);
+    }
+    if let Some(lba) = logical_block_size {
+        out["logical_block_size"] = json!(lba);
+    }
+    if !temp_obj.is_empty() {
+        out["temperature"] = Value::Object(temp_obj);
+    }
+    Some(out)
+}
+
+/// Decodes raw NVMe Error Information Log (0x01) and Device Self-test Log (0x06) buffers
+/// into the `smartctl -j` schema used by `Core::logs`.
+pub fn build_nvme_logs_snapshot(
+    error_log: Option<&[u8]>,
+    self_test_log: Option<&[u8]>,
+) -> Option<Value> {
+    let mut out = json!({
+        "smartctl": {
+            "exit_status": 0,
+            "native_fallback": true,
+            "provider": "win32_nvme_ioctl"
+        }
+    });
+    let mut has_any = false;
+
+    if let Some(buf) = error_log.filter(|b| b.len() >= 64) {
+        let entry_count = buf.len() / 64;
+        let mut table = Vec::new();
+        for i in 0..entry_count {
+            let off = i * 64;
+            let Some(error_count) = le_u64(buf, off) else {
+                break;
+            };
+            if error_count == 0 {
+                continue;
+            }
+            let sqid = le_u16(buf, off + 8).unwrap_or(0);
+            let cmdid = le_u16(buf, off + 10).unwrap_or(0);
+            let sf = le_u16(buf, off + 12).unwrap_or(0);
+            let lba = le_u64(buf, off + 16).unwrap_or(0);
+            let nsid = le_u32(buf, off + 24).unwrap_or(0);
+            table.push(json!({
+                "error_count": error_count,
+                "error_count_s": error_count.to_string(),
+                "sqid": sqid,
+                "cmdid": cmdid,
+                "status_field": {
+                    "value": sf,
+                    "string": format!("0x{sf:04x}")
+                },
+                "lba": {
+                    "value": lba,
+                    "value_s": lba.to_string()
+                },
+                "nsid": nsid
+            }));
+        }
+        out["nvme_error_information_log"] = json!({
+            "size": entry_count,
+            "table": table
+        });
+        has_any = true;
+    }
+
+    if let Some(buf) = self_test_log.filter(|b| b.len() >= 4) {
+        let current_op = buf[0] & 0x0f;
+        let current_pct = buf[1] & 0x7f;
+        let mut table = Vec::new();
+        for i in 0..20 {
+            let off = 4 + i * 28;
+            let Some(entry) = buf.get(off..off + 28) else {
+                break;
+            };
+            let b0 = entry[0];
+            let res = b0 & 0x0f;
+            if res == 0x0f {
+                continue;
+            }
+            let code = b0 >> 4;
+            let poh = le_u64(entry, 4).unwrap_or(0);
+            let mut row = json!({
+                "self_test_code": { "value": code },
+                "self_test_result": { "value": res },
+                "power_on_hours": poh
+            });
+            if (entry[2] & 0x02) != 0 {
+                if let Some(lba) = le_u64(entry, 16) {
+                    row["lba"] = json!(lba);
+                }
+            }
+            table.push(row);
+        }
+        out["nvme_self_test_log"] = json!({
+            "current_self_test_operation": { "value": current_op },
+            "current_self_test_completion_percent": current_pct,
+            "table": table
+        });
+        has_any = true;
+    }
+
+    has_any.then_some(out)
+}
+
 pub fn smart(exe: &Path, args: &[String], cancel: &AtomicBool) -> Result<Value, String> {
     let mut command = vec!["-j".into()];
     command.extend_from_slice(args);
@@ -156,7 +595,7 @@ pub fn smart(exe: &Path, args: &[String], cancel: &AtomicBool) -> Result<Value, 
     };
     let output = direct?;
     let mut value: Value = serde_json::from_str(output.stdout.trim())
-        .map_err(|_| format!("smartctl geçerli JSON döndürmedi (kod {}).", output.code))?;
+        .map_err(|_| format_smartctl_invalid_json_error(output.code, &output.stderr))?;
     if !value.is_object() {
         return Err("SMART çıktısı nesne değil.".into());
     }
@@ -250,16 +689,16 @@ mod win32 {
         FILE_SHARE_READ, FILE_SHARE_WRITE, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, OPEN_EXISTING,
     };
     use windows_sys::Win32::System::Ioctl::{
-        NVMeDataTypeIdentify, ProtocolTypeNvme, StorageAdapterProtocolSpecificProperty,
-        StorageDeviceIdProperty, StorageDeviceProtocolSpecificProperty, StorageIdAssocDevice,
-        StorageIdCodeSetAscii, StorageIdCodeSetBinary, StorageIdCodeSetUtf8, StorageIdTypeEUI64,
-        StorageIdTypeFCPHName, StorageIdTypeScsiNameString, DISK_EXTENT, DISK_PERFORMANCE,
-        DRIVE_LAYOUT_INFORMATION_EX, GUID_DEVINTERFACE_DISK, IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
-        IOCTL_DISK_PERFORMANCE, IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY,
-        PARTITION_INFORMATION_EX, STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_ID_DESCRIPTOR,
-        STORAGE_DEVICE_NUMBER, STORAGE_IDENTIFIER, STORAGE_PROPERTY_QUERY,
-        STORAGE_PROTOCOL_DATA_DESCRIPTOR, STORAGE_PROTOCOL_SPECIFIC_DATA,
-        STORAGE_WRITE_CACHE_PROPERTY, VOLUME_DISK_EXTENTS,
+        NVMeDataTypeIdentify, NVMeDataTypeLogPage, ProtocolTypeNvme,
+        StorageAdapterProtocolSpecificProperty, StorageDeviceIdProperty,
+        StorageDeviceProtocolSpecificProperty, StorageIdAssocDevice, StorageIdCodeSetAscii,
+        StorageIdCodeSetBinary, StorageIdCodeSetUtf8, StorageIdTypeEUI64, StorageIdTypeFCPHName,
+        StorageIdTypeScsiNameString, DISK_EXTENT, DISK_PERFORMANCE, DRIVE_LAYOUT_INFORMATION_EX,
+        GUID_DEVINTERFACE_DISK, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, IOCTL_DISK_PERFORMANCE,
+        IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY, PARTITION_INFORMATION_EX,
+        STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_ID_DESCRIPTOR, STORAGE_DEVICE_NUMBER,
+        STORAGE_IDENTIFIER, STORAGE_PROPERTY_QUERY, STORAGE_PROTOCOL_DATA_DESCRIPTOR,
+        STORAGE_PROTOCOL_SPECIFIC_DATA, STORAGE_WRITE_CACHE_PROPERTY, VOLUME_DISK_EXTENTS,
     };
     use windows_sys::Win32::System::Power::{
         GetPwrCapabilities, PowerGetActiveScheme, PowerReadACValueIndex, SYSTEM_POWER_CAPABILITIES,
@@ -591,30 +1030,6 @@ mod win32 {
         })
     }
 
-    fn hex_bytes(bytes: &[u8]) -> String {
-        use std::fmt::Write as _;
-        let mut out = String::with_capacity(bytes.len() * 2);
-        for b in bytes {
-            let _ = write!(out, "{b:02x}");
-        }
-        out
-    }
-
-    fn clean_ascii(bytes: &[u8]) -> String {
-        let mut out = String::with_capacity(bytes.len());
-        for &b in bytes {
-            if b == 0 {
-                break;
-            }
-            if (0x20..=0x7E).contains(&b) {
-                out.push(b as char);
-            } else {
-                out.push(' ');
-            }
-        }
-        out.trim().to_owned()
-    }
-
     fn push_unique_id(out: &mut Vec<String>, id: String) {
         if !out.iter().any(|existing| existing == &id) {
             out.push(id);
@@ -705,10 +1120,18 @@ mod win32 {
         ids
     }
 
-    fn query_nvme_identify_raw(h: HANDLE, cns: u32, nsid: u32) -> Option<Vec<u8>> {
+    fn query_nvme_protocol_data(
+        h: HANDLE,
+        data_type: u32,
+        req_value: u32,
+        sub_value: u32,
+        data_len: u32,
+        min_len: usize,
+        reject_all_zero: bool,
+    ) -> Option<Vec<u8>> {
         let hdr_off = std::mem::offset_of!(STORAGE_PROPERTY_QUERY, AdditionalParameters);
         let proto_size = std::mem::size_of::<STORAGE_PROTOCOL_SPECIFIC_DATA>();
-        let total_size = hdr_off + proto_size + 4096;
+        let total_size = hdr_off + proto_size + data_len as usize;
         let desc_off = std::mem::offset_of!(STORAGE_PROTOCOL_DATA_DESCRIPTOR, ProtocolSpecificData);
         for prop_id in [
             StorageAdapterProtocolSpecificProperty,
@@ -719,11 +1142,11 @@ mod win32 {
             in_buf[4..8].copy_from_slice(&0i32.to_ne_bytes());
             let spec = STORAGE_PROTOCOL_SPECIFIC_DATA {
                 ProtocolType: ProtocolTypeNvme,
-                DataType: NVMeDataTypeIdentify as u32,
-                ProtocolDataRequestValue: cns,
-                ProtocolDataRequestSubValue: nsid,
+                DataType: data_type,
+                ProtocolDataRequestValue: req_value,
+                ProtocolDataRequestSubValue: sub_value,
                 ProtocolDataOffset: proto_size as u32,
-                ProtocolDataLength: 4096,
+                ProtocolDataLength: data_len,
                 FixedProtocolReturnData: 0,
                 ProtocolDataRequestSubValue2: 0,
                 ProtocolDataRequestSubValue3: 0,
@@ -752,16 +1175,140 @@ mod win32 {
             let desc: STORAGE_PROTOCOL_DATA_DESCRIPTOR =
                 unsafe { std::ptr::read_unaligned(out_buf.as_ptr().cast()) };
             let pd = desc.ProtocolSpecificData;
-            if pd.ProtocolDataOffset < proto_size as u32 || pd.ProtocolDataLength < 128 {
+            if pd.ProtocolDataOffset < proto_size as u32
+                || (pd.ProtocolDataLength as usize) < min_len
+            {
                 continue;
             }
             let data_start = desc_off.saturating_add(pd.ProtocolDataOffset as usize);
             let data_end = data_start.saturating_add(pd.ProtocolDataLength as usize);
             if data_end <= (ret as usize).min(out_buf.len()) {
-                return Some(out_buf[data_start..data_end].to_vec());
+                let slice = &out_buf[data_start..data_end];
+                if reject_all_zero && slice.iter().all(|&b| b == 0) {
+                    continue;
+                }
+                return Some(slice.to_vec());
             }
         }
         None
+    }
+
+    fn query_nvme_identify_raw(h: HANDLE, cns: u32, nsid: u32) -> Option<Vec<u8>> {
+        query_nvme_protocol_data(h, NVMeDataTypeIdentify as u32, cns, nsid, 4096, 128, false)
+    }
+
+    fn query_nvme_log_page_raw(
+        h: HANDLE,
+        log_id: u32,
+        data_len: u32,
+        min_len: usize,
+        reject_all_zero: bool,
+    ) -> Option<Vec<u8>> {
+        for sub_value in [0u32, 0xFFFF_FFFFu32, 1u32] {
+            if let Some(data) = query_nvme_protocol_data(
+                h,
+                NVMeDataTypeLogPage as u32,
+                log_id,
+                sub_value,
+                data_len,
+                min_len,
+                reject_all_zero,
+            ) {
+                return Some(data);
+            }
+        }
+        None
+    }
+
+    fn query_bus_type(h: HANDLE) -> Option<u32> {
+        let query = STORAGE_PROPERTY_QUERY {
+            PropertyId: 0, // StorageDeviceProperty
+            QueryType: 0,
+            AdditionalParameters: [0],
+        };
+        let mut desc_buf = vec![0u8; 2048];
+        let mut desc_ret = 0u32;
+        let desc_ok = unsafe {
+            DeviceIoControl(
+                h,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                (&query as *const STORAGE_PROPERTY_QUERY).cast(),
+                std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+                desc_buf.as_mut_ptr().cast(),
+                desc_buf.len() as u32,
+                &mut desc_ret,
+                null_mut(),
+            )
+        };
+        if desc_ok == 0 || (desc_ret as usize) < std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
+            return None;
+        }
+        let desc: STORAGE_DEVICE_DESCRIPTOR =
+            unsafe { std::ptr::read_unaligned(desc_buf.as_ptr().cast()) };
+        Some(desc.BusType as u32)
+    }
+
+    fn query_ro_with_fallback<T>(
+        h0: Option<&OwnedHandle>,
+        dev_path: &str,
+        h_read: &mut Option<OwnedHandle>,
+        mut f: impl FnMut(HANDLE) -> Option<T>,
+    ) -> Option<T> {
+        if let Some(h) = h0 {
+            if let Some(val) = f(h.0) {
+                return Some(val);
+            }
+        }
+        if h_read.is_none() {
+            *h_read = open_device(dev_path, GENERIC_READ);
+        }
+        h_read.as_ref().and_then(|h| f(h.0))
+    }
+
+    pub fn read_nvme_smart_snapshot(disk_number: u32, device_name: &str) -> Option<Value> {
+        let dev_path = format!("\\\\.\\PhysicalDrive{disk_number}");
+        let h0 = open_device(&dev_path, 0);
+        let mut h_read: Option<OwnedHandle> = None;
+        let bus = query_ro_with_fallback(h0.as_ref(), &dev_path, &mut h_read, query_bus_type);
+        if !matches!(bus, Some(17 | 8 | 1 | 7)) {
+            return None;
+        }
+        let ctrl = query_ro_with_fallback(h0.as_ref(), &dev_path, &mut h_read, |h| {
+            query_nvme_identify_raw(h, 1, 0)
+        })?;
+        let smart_log = query_ro_with_fallback(h0.as_ref(), &dev_path, &mut h_read, |h| {
+            query_nvme_log_page_raw(h, 0x02, 512, 200, true)
+        })?;
+        let ns = query_ro_with_fallback(h0.as_ref(), &dev_path, &mut h_read, |h| {
+            query_nvme_identify_raw(h, 0, 1)
+        });
+        let disk_bytes =
+            query_ro_with_fallback(h0.as_ref(), &dev_path, &mut h_read, query_length_bytes);
+        build_nvme_smart_snapshot(
+            device_name,
+            &ctrl,
+            ns.as_deref(),
+            &smart_log,
+            disk_bytes,
+            chrono::Utc::now().timestamp(),
+        )
+    }
+
+    pub fn read_nvme_logs_snapshot(disk_number: u32) -> Option<Value> {
+        let dev_path = format!("\\\\.\\PhysicalDrive{disk_number}");
+        let h0 = open_device(&dev_path, 0);
+        let mut h_read: Option<OwnedHandle> = None;
+        let bus = query_ro_with_fallback(h0.as_ref(), &dev_path, &mut h_read, query_bus_type);
+        if !matches!(bus, Some(17 | 8 | 1 | 7)) {
+            return None;
+        }
+        let error_log = query_ro_with_fallback(h0.as_ref(), &dev_path, &mut h_read, |h| {
+            query_nvme_log_page_raw(h, 0x01, 1024, 64, false)
+        });
+        let self_test_log = query_ro_with_fallback(h0.as_ref(), &dev_path, &mut h_read, |h| {
+            query_nvme_log_page_raw(h, 0x06, 564, 4, false)
+        });
+        build_nvme_logs_snapshot(error_log.as_deref(), self_test_log.as_deref())
     }
 
     fn query_nvme_identify(h: HANDLE) -> (Option<String>, Option<String>, Vec<String>) {
@@ -1345,6 +1892,52 @@ mod win32 {
         *previous = json!({ "disks": raw_disks });
         Ok(json!({ "disks": out_disks, "error": null }))
     }
+}
+
+pub fn native_nvme_smart_snapshot(disk_number: u32, device_name: &str) -> Option<Value> {
+    #[cfg(windows)]
+    {
+        win32::read_nvme_smart_snapshot(disk_number, device_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (disk_number, device_name);
+        None
+    }
+}
+
+pub fn native_nvme_logs_snapshot(disk_number: u32) -> Option<Value> {
+    #[cfg(windows)]
+    {
+        win32::read_nvme_logs_snapshot(disk_number)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = disk_number;
+        None
+    }
+}
+
+pub fn native_nvme_smart_snapshot_for_disk(disk: &Disk) -> Option<Value> {
+    if disk.protocol.as_deref() != Some("NVMe") {
+        return None;
+    }
+    let disk_number = disk
+        .os_disk_number
+        .and_then(|n| u32::try_from(n).ok())
+        .or_else(|| parse_pd_disk_number(&disk.device))?;
+    native_nvme_smart_snapshot(disk_number, &disk.device)
+}
+
+pub fn native_nvme_logs_snapshot_for_disk(disk: &Disk) -> Option<Value> {
+    if disk.protocol.as_deref() != Some("NVMe") {
+        return None;
+    }
+    let disk_number = disk
+        .os_disk_number
+        .and_then(|n| u32::try_from(n).ok())
+        .or_else(|| parse_pd_disk_number(&disk.device))?;
+    native_nvme_logs_snapshot(disk_number)
 }
 
 pub fn inventory(cancel: &AtomicBool) -> Result<Value, String> {

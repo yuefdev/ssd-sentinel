@@ -1,6 +1,6 @@
 [package]
 name = "ssd-sentinel"
-version = "1.12.0"
+version = "1.12.1"
 edition = "2021"
 default-run = "ssd-sentinel"
 description = "Cross-platform SSD/HDD health, diagnostics, benchmark, surface repair and recovery suite"

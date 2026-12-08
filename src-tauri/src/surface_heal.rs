@@ -301,18 +301,7 @@ pub fn release_quarantine_vault(root: &Path) -> Result<u64, String> {
 }
 
 fn poll_smart_snapshot(core: &Core, disk: &Disk) -> Result<SmartSnapshot, String> {
-    let val = platform::smart(
-        &core.config.smartctl,
-        &[
-            "-i".into(),
-            "-H".into(),
-            "-A".into(),
-            "-d".into(),
-            disk.device_type.clone(),
-            disk.device.clone(),
-        ],
-        &core.job_cancel,
-    )?;
+    let val = core.read_disk_smart(disk, &core.job_cancel, &["-i", "-H", "-A"])?;
     Ok(SmartSnapshot::from_disk(&normalise(&val)))
 }
 
