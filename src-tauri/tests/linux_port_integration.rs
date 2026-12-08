@@ -430,4 +430,32 @@ fn polkit_helper_allowlist_rejects_traversal_passwd_and_invalid_inputs() {
         fstype: "ext4".into(),
     })
     .is_err());
+
+    let tmp_non_block = tempfile::NamedTempFile::new().unwrap();
+    let non_block_path = tmp_non_block.path().to_string_lossy().into_owned();
+    for bad_smart_dev in [
+        "/dev/mem",
+        "/dev/kmem",
+        "/dev/port",
+        "/dev/null",
+        "/dev/tty0",
+        "/dev/ttyS0",
+        "/dev/nvme0",
+        "/dev/nvme0n1p1",
+        "/dev/sda1",
+        "/dev/../etc/passwd",
+        non_block_path.as_str(),
+    ] {
+        assert!(linux_priv::execute_op_local(HelperOp::NativeSmartQuery {
+            device: bad_smart_dev.into(),
+            kind: None,
+            meta: None,
+            include_logs: false,
+        })
+        .is_err());
+        assert!(linux_priv::execute_op_local(HelperOp::NativeNvmeLogsQuery {
+            device: bad_smart_dev.into(),
+        })
+        .is_err());
+    }
 }

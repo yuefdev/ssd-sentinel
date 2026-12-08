@@ -5,6 +5,8 @@ All notable changes to **SSD Sentinel** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Native Linux NVMe & ATA `ioctl` SMART (`src-tauri/src/nvme_ioctl.rs`):**
+  - Added strictly read-only Linux `NVME_IOCTL_ADMIN_CMD` (NVMe SMART/Health Log Page `0x02`, Error Info `0x01`, Self-Test `0x06`, Identify Controller/Namespace) and `SG_IO` (`0x2285`) ATA PASS-THROUGH(16) (`SMART READ DATA` `0xD0`, `SMART READ THRESHOLDS` `0xD1`, `SMART RETURN STATUS` `0xDA`, `IDENTIFY DEVICE` `0xEC`) telemetry with 512-byte ATA checksum validation, strict `/dev/nvme*n*` / `/dev/sd*` + `S_IFBLK` checks in `linux_priv.rs`, and automatic fallback to `smartctl` / `usb_bridge` for USB bridges, RAID controllers, `ENOTTY`/`EINVAL`, and unprivileged sessions (`EACCES`/`EPERM`).
 - **CoW, Hardlink & Btrfs Subvolume Awareness (`src-tauri/src/cow_fs.rs`):**
   - Added `HardlinkTracker` (`(dev, ino)` deduplication via Unix `MetadataExt` and Win32 `GetFileInformationByHandle`), Linux `BTRFS_SUPER_MAGIC` / subvolume root (`ino == 256`) / `st_dev` boundary detection, and `FICLONE` reflink probing integrated into `tiering.rs` and `dev_workspace.rs` so multi-hardlink trees are never double-counted, external hardlinks do not overstate reclaimable bytes, and cross-subvolume moves/deletes are blocked.
 - **USB Bridge `smartctl` Auto-Probing & SQLite Cache (`src-tauri/src/usb_bridge.rs`):**

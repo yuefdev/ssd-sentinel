@@ -33,6 +33,16 @@ pub enum HelperOp {
         device_type: Option<String>,
         mode: String, // "info" | "health" | "all"
     },
+    NativeSmartQuery {
+        device: String,
+        kind: Option<String>,
+        meta: Option<Value>,
+        #[serde(default)]
+        include_logs: bool,
+    },
+    NativeNvmeLogsQuery {
+        device: String,
+    },
     SmartSelfTest {
         device: String,
         device_type: Option<String>,
@@ -494,7 +504,7 @@ const BLKGETSIZE64: libc::c_ulong = 0x8004_1272;
 // FITRIM = _IOWR('X', 121, struct fstrim_range) = 0xC0185879
 const FITRIM_IOCTL: libc::c_ulong = 0xC018_5879;
 
-fn ensure_fd_is_block_device(file: &std::fs::File, device: &str) -> Result<(), String> {
+pub(crate) fn ensure_fd_is_block_device(file: &std::fs::File, device: &str) -> Result<(), String> {
     let meta = file
         .metadata()
         .map_err(|e| format!("{device} incelenemedi: {e}"))?;
@@ -710,6 +720,42 @@ pub fn execute_op_local(op: HelperOp) -> Result<Value, String> {
             }
             args.push(device);
             run_smartctl_json(&args)
+        }
+        HelperOp::NativeSmartQuery {
+            device,
+            kind,
+            meta,
+            include_logs,
+        } => {
+            if !is_valid_block_dev_path(&device)
+                || crate::nvme_ioctl::validate_smart_block_device_path(&device).is_none()
+            {
+                return Err(format!("Invalid SMART block device path: {device}"));
+            }
+            validate_device_type(&kind)?;
+            let parsed_meta = meta
+                .and_then(|v| serde_json::from_value::<crate::nvme_ioctl::LinuxDiskMeta>(v).ok())
+                .unwrap_or_else(|| crate::nvme_ioctl::LinuxDiskMeta {
+                    device_path: device.clone(),
+                    ..Default::default()
+                });
+            match crate::nvme_ioctl::query_native_smart_direct(
+                &device,
+                kind.as_deref(),
+                &parsed_meta,
+                include_logs,
+            ) {
+                crate::nvme_ioctl::NativeSmartProbe::Snapshot(snap) => Ok(snap),
+                crate::nvme_ioctl::NativeSmartProbe::Fallback(fail) => Err(fail.detail),
+            }
+        }
+        HelperOp::NativeNvmeLogsQuery { device } => {
+            if !is_valid_block_dev_path(&device)
+                || !crate::nvme_ioctl::validate_nvme_block_device_path(&device)
+            {
+                return Err(format!("Invalid NVMe block device path: {device}"));
+            }
+            crate::nvme_ioctl::query_native_nvme_logs_direct(&device)
         }
         HelperOp::SmartSelfTest {
             device,

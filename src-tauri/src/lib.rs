@@ -15,6 +15,7 @@ pub mod linux_udisks;
 pub mod media_repair;
 pub mod model;
 pub mod monitor;
+pub mod nvme_ioctl;
 pub mod optimize;
 pub mod paths;
 pub mod platform;

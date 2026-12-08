@@ -33,7 +33,7 @@ flowchart TB
 
     subgraph OS["OS Storage Stacks & Tooling"]
         Win32["Windows: Win32 File/Device I/O, IOCTL/FSCTL, System32 Tools, Bundled smartctl.exe"]
-        Linux["Linux: io_uring/O_DIRECT (io_linux.rs), UDisks2 (linux_udisks.rs), pkexec --privileged-helper (linux_priv.rs), sysfs/procfs"]
+        Linux["Linux: io_uring/O_DIRECT (io_linux.rs), NVMe/ATA ioctl SMART (nvme_ioctl.rs), UDisks2 (linux_udisks.rs), pkexec --privileged-helper (linux_priv.rs), sysfs/procfs"]
     end
 
     TS -->|"invoke() + token"| Cmd
@@ -85,8 +85,9 @@ flowchart TB
 | [`usb_bridge.rs`](../src-tauri/src/usb_bridge.rs) | Ordered USB-SATA/USB-NVMe `smartctl -d` bridge probing (`sat` .. `usbsunplus`) with SQLite cache & invalidation | Read-only SMART probe | None | No |
 | [`optimize.rs`](../src-tauri/src/optimize.rs) | Write cache IOCTL, TRIM/`fstrim.timer`, PCIe ASPM, hibernation/`vm.swappiness`, `io_scheduler`, OP shrink/extend, `long_paths`, `ntfs_8dot3`, `compact_wsl_vhdx` | `query_op_bounds`: Read-only; mutations: Mutating | None | **Yes** (except `query_op_bounds`, `autostart`) |
 | [`platform_linux.rs`](../src-tauri/src/platform_linux.rs) | `/sys/block`, `/sys/class/nvme`, `/proc/self/mountinfo`, `/proc/diskstats`, `FS_IOC_FIEMAP`, `FITRIM` | Read-only hardware telemetry (`fstrim` gated) | None | Only `FITRIM` |
+| [`nvme_ioctl.rs`](../src-tauri/src/nvme_ioctl.rs) | Native Linux `NVME_IOCTL_ADMIN_CMD` & `SG_IO` (`0x2285`) ATA PASS-THROUGH(16) SMART parsers + `S_IFBLK`-verified `ioctl` runner with `smartctl` fallback | **Strictly Read-Only** (`O_RDONLY`) | None | No (uses Polkit helper only if elevated) |
 | [`linux_udisks.rs`](../src-tauri/src/linux_udisks.rs) | Pure-Rust `zbus` D-Bus `org.freedesktop.UDisks2` SMART telemetry | Read-only D-Bus query | None | No |
-| [`linux_priv.rs`](../src-tauri/src/linux_priv.rs) | On-demand `pkexec ssd-sentinel --privileged-helper` stdio JSON-RPC helper (`S_IFBLK` / path allowlists) | Scoped privileged block/sysfs/tool ops | None | Enforced by core & helper allowlist |
+| [`linux_priv.rs`](../src-tauri/src/linux_priv.rs) | On-demand `pkexec ssd-sentinel --privileged-helper` stdio JSON-RPC helper (`S_IFBLK` / path allowlists, native `ioctl`s) | Scoped privileged block/sysfs/tool ops | None | Enforced by core & helper allowlist |
 | [`io_linux.rs`](../src-tauri/src/io_linux.rs) | Asynchronous `io_uring` + 4K-aligned `O_DIRECT` benchmark engine with `pread`/`pwrite` fallback | Temp benchmark payload | None | **Yes** |
 | [`native_gui/`](../src-tauri/src/native_gui/mod.rs) | Pure-Rust Linux desktop shell (`eframe`/`egui`), XDG Portal pickers/theme, `zbus` StatusNotifierItem tray, `ureq` updater | Config/SQLite + user-clicked updates | User-clicked GitHub HTTPS | Enforces guard & Dry-Run modal |
 | [`cli.rs`](../src-tauri/src/cli.rs) & [`ssd_sentinel_cli.rs`](../src-tauri/src/bin/ssd_sentinel_cli.rs) | Headless CLI (`status`, `check`, `perf`, `smart`, `bench`, `dev`, `tier`, `report`) & console-subsystem Windows companion binary | Read-only except `bench --confirm` (ephemeral unlock) | None | `--confirm` + `EphemeralWriteUnlock` for `bench` |

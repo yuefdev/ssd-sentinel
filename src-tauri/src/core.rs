@@ -510,6 +510,25 @@ impl Core {
         };
         let effective_kind = cached_usb_kind.as_deref().or(kind);
 
+        #[cfg(target_os = "linux")]
+        if !usb_target.is_some_and(|t| t.is_usb)
+            && crate::nvme_ioctl::validate_smart_block_device_path(name).is_some()
+        {
+            let meta = crate::nvme_ioctl::LinuxDiskMeta {
+                device_path: name.to_owned(),
+                ..Default::default()
+            };
+            if let crate::nvme_ioctl::NativeSmartProbe::Snapshot(mut snap) =
+                crate::nvme_ioctl::query_native_smart(name, effective_kind, &meta, false)
+            {
+                if !snap["device"].is_object() {
+                    snap["device"] = json!({});
+                }
+                snap["device"]["name"] = json!(name);
+                return Ok(snap);
+            }
+        }
+
         let mut args = vec!["-i".into(), "-H".into(), "-A".into()];
         if let Some(k) = effective_kind {
             args.push("-d".into());
@@ -605,6 +624,28 @@ impl Core {
                 {
                     native
                 } else {
+                    #[cfg(target_os = "linux")]
+                    if !usb_target.is_some_and(|t| t.is_usb) {
+                        let meta = crate::nvme_ioctl::LinuxDiskMeta {
+                            device_path: name.to_owned(),
+                            ..Default::default()
+                        };
+                        if let crate::nvme_ioctl::NativeSmartProbe::Snapshot(native) =
+                            crate::nvme_ioctl::query_native_smart(
+                                name,
+                                effective_kind,
+                                &meta,
+                                false,
+                            )
+                        {
+                            native
+                        } else {
+                            return Err(err);
+                        }
+                    } else {
+                        return Err(err);
+                    }
+                    #[cfg(not(target_os = "linux"))]
                     return Err(err);
                 }
             }
@@ -630,6 +671,16 @@ impl Core {
         cancel: &AtomicBool,
         args_prefix: &[&str],
     ) -> Result<Value, String> {
+        #[cfg(target_os = "linux")]
+        if !args_prefix.contains(&"-a")
+            && crate::nvme_ioctl::validate_smart_block_device_path(&disk.device).is_some()
+        {
+            if let crate::nvme_ioctl::NativeSmartProbe::Snapshot(native) =
+                crate::platform_linux::query_native_smart_for_disk(disk)
+            {
+                return Ok(native);
+            }
+        }
         let mut args: Vec<String> = args_prefix.iter().map(|s| (*s).to_owned()).collect();
         if !disk.device_type.is_empty() && disk.device_type != "auto" {
             args.push("-d".into());
@@ -706,104 +757,130 @@ impl Core {
             let inv_val = platform::inventory(&self.stop).unwrap_or_else(
                 |e| json!({"disks":[],"error":e,"trim_enabled":null,"system_tuning":{}}),
             );
-            let scan_open =
-                platform::smart(&self.config.smartctl, &["--scan-open".into()], &self.stop);
-            if self.stop.load(Ordering::SeqCst)
-                || scan_open
-                    .as_ref()
-                    .is_err_and(|e| e == crate::process::CANCELLED)
+            #[allow(unused_mut)]
+            let mut native_done_devs: HashSet<String> = HashSet::new();
+            #[allow(unused_mut)]
+            let mut native_done_nvme_stems: HashSet<String> = HashSet::new();
+            #[allow(unused_mut)]
+            let mut all_inventory_native = false;
+            #[cfg(target_os = "linux")]
             {
-                return Err(crate::process::CANCELLED.into());
+                if let Some(inv_disks) = inv_val["disks"].as_array() {
+                    if !inv_disks.is_empty() {
+                        for disk in inv_disks {
+                            if self.stop.load(Ordering::SeqCst) {
+                                return Err(crate::process::CANCELLED.into());
+                            }
+                            if matches!(disk["bus_type"].as_u64(), Some(7 | 8)) {
+                                continue;
+                            }
+                            let Some(dev_path) = disk["device_path"].as_str() else {
+                                continue;
+                            };
+                            if let crate::nvme_ioctl::NativeSmartProbe::Snapshot(snap) =
+                                crate::platform_linux::query_native_smart_from_inventory(disk)
+                            {
+                                native_done_devs.insert(dev_path.to_owned());
+                                if let Some(stem) =
+                                    crate::nvme_ioctl::nvme_controller_stem(dev_path)
+                                {
+                                    native_done_nvme_stems.insert(stem.to_owned());
+                                }
+                                snapshots.push(snap);
+                            }
+                        }
+                        all_inventory_native = inv_disks.iter().all(|d| {
+                            d["device_path"]
+                                .as_str()
+                                .is_some_and(|p| native_done_devs.contains(p))
+                        });
+                    }
+                }
             }
-            let mut targets = Vec::new();
+            let mut device_errors: Vec<(String, String)> = Vec::new();
             let mut scan_notes = Vec::new();
-            match scan_open {
-                Ok(scan) if scan["smartctl"]["exit_status"].as_u64().unwrap_or(0) & 1 == 0 => {
-                    (targets, scan_notes) = parse_scan_devices(&scan);
-                }
-                Ok(scan) => {
-                    scan_notes.push(format!(
-                        "{} {}",
-                        self.t("--scan-open çıkış kodu", "--scan-open exit code"),
-                        scan["smartctl"]["exit_status"]
-                    ));
-                }
-                Err(e) => scan_notes.push(e),
-            }
-            if targets.is_empty() {
-                let scan_plain =
-                    platform::smart(&self.config.smartctl, &["--scan".into()], &self.stop);
+            if !all_inventory_native {
+                let scan_open =
+                    platform::smart(&self.config.smartctl, &["--scan-open".into()], &self.stop);
                 if self.stop.load(Ordering::SeqCst)
-                    || scan_plain
+                    || scan_open
                         .as_ref()
                         .is_err_and(|e| e == crate::process::CANCELLED)
                 {
                     return Err(crate::process::CANCELLED.into());
                 }
-                match scan_plain {
+                let mut targets = Vec::new();
+                match scan_open {
                     Ok(scan) if scan["smartctl"]["exit_status"].as_u64().unwrap_or(0) & 1 == 0 => {
-                        let (t2, n2) = parse_scan_devices(&scan);
-                        targets = t2;
-                        for note in n2 {
+                        (targets, scan_notes) = parse_scan_devices(&scan);
+                    }
+                    Ok(scan) => {
+                        scan_notes.push(format!(
+                            "{} {}",
+                            self.t("--scan-open çıkış kodu", "--scan-open exit code"),
+                            scan["smartctl"]["exit_status"]
+                        ));
+                    }
+                    Err(e) => scan_notes.push(e),
+                }
+                if targets.is_empty() {
+                    let scan_plain =
+                        platform::smart(&self.config.smartctl, &["--scan".into()], &self.stop);
+                    if self.stop.load(Ordering::SeqCst)
+                        || scan_plain
+                            .as_ref()
+                            .is_err_and(|e| e == crate::process::CANCELLED)
+                    {
+                        return Err(crate::process::CANCELLED.into());
+                    }
+                    match scan_plain {
+                        Ok(scan)
+                            if scan["smartctl"]["exit_status"].as_u64().unwrap_or(0) & 1 == 0 =>
+                        {
+                            let (t2, n2) = parse_scan_devices(&scan);
+                            targets = t2;
+                            for note in n2 {
+                                if !scan_notes.iter().any(|existing| existing == &note) {
+                                    scan_notes.push(note);
+                                }
+                            }
+                        }
+                        Ok(scan) => {
+                            let note = format!(
+                                "{} {}",
+                                self.t("--scan çıkış kodu", "--scan exit code"),
+                                scan["smartctl"]["exit_status"]
+                            );
                             if !scan_notes.iter().any(|existing| existing == &note) {
                                 scan_notes.push(note);
                             }
                         }
-                    }
-                    Ok(scan) => {
-                        let note = format!(
-                            "{} {}",
-                            self.t("--scan çıkış kodu", "--scan exit code"),
-                            scan["smartctl"]["exit_status"]
-                        );
-                        if !scan_notes.iter().any(|existing| existing == &note) {
-                            scan_notes.push(note);
-                        }
-                    }
-                    Err(e) => {
-                        if !scan_notes.iter().any(|existing| existing == &e) {
-                            scan_notes.push(e);
+                        Err(e) => {
+                            if !scan_notes.iter().any(|existing| existing == &e) {
+                                scan_notes.push(e);
+                            }
                         }
                     }
                 }
-            }
-            let mut device_errors: Vec<(String, String)> = Vec::new();
-            let mut used_pd_fallback = false;
-            if targets.is_empty() {
-                #[cfg(target_os = "linux")]
-                {
-                    targets = crate::platform_linux::resolve_linux_disk_targets(&inv_val);
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    targets = inventory_pd_targets(&inv_val);
-                }
-                used_pd_fallback = true;
-            } else {
-                #[cfg(target_os = "linux")]
-                append_missed_usb_targets(&mut targets, &inv_val);
-            }
-            for (name, kind) in targets {
-                if self.stop.load(Ordering::SeqCst) {
-                    return Err(crate::process::CANCELLED.into());
-                }
-                let usb_target = usb_target_for_device(&inv_val, &name);
-                match self.probe_smart_target(&name, kind.as_deref(), Some(&usb_target)) {
-                    Ok(snapshot) => snapshots.push(snapshot),
-                    Err(e) => {
-                        if self.stop.load(Ordering::SeqCst) || e == crate::process::CANCELLED {
-                            return Err(crate::process::CANCELLED.into());
-                        }
-                        device_errors.push((name, e));
+                let mut used_pd_fallback = false;
+                if targets.is_empty() {
+                    #[cfg(target_os = "linux")]
+                    {
+                        targets = crate::platform_linux::resolve_linux_disk_targets(&inv_val);
                     }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        targets = inventory_pd_targets(&inv_val);
+                    }
+                    used_pd_fallback = true;
+                } else {
+                    #[cfg(target_os = "linux")]
+                    append_missed_usb_targets(&mut targets, &inv_val);
                 }
-            }
-            if snapshots.is_empty() && !used_pd_fallback {
-                #[cfg(target_os = "linux")]
-                let fallback_targets = crate::platform_linux::resolve_linux_disk_targets(&inv_val);
-                #[cfg(not(target_os = "linux"))]
-                let fallback_targets = inventory_pd_targets(&inv_val);
-                for (name, kind) in fallback_targets {
+                targets.retain(|(name, _)| {
+                    !native_done_devs.contains(name) && !native_done_nvme_stems.contains(name)
+                });
+                for (name, kind) in targets {
                     if self.stop.load(Ordering::SeqCst) {
                         return Err(crate::process::CANCELLED.into());
                     }
@@ -818,24 +895,51 @@ impl Core {
                         }
                     }
                 }
-            }
-            #[cfg(windows)]
-            if !used_pd_fallback && !device_errors.is_empty() && !snapshots.is_empty() {
-                let strict_now = self.strict_health.load(Ordering::SeqCst);
-                let mut seen_ids: HashSet<String> = snapshots
-                    .iter()
-                    .map(|s| model::normalise_with_mode(s, strict_now).id)
-                    .collect();
-                for (name, _) in inventory_pd_targets(&inv_val) {
-                    if self.stop.load(Ordering::SeqCst) {
-                        return Err(crate::process::CANCELLED.into());
+                if snapshots.is_empty() && !used_pd_fallback {
+                    #[cfg(target_os = "linux")]
+                    let mut fallback_targets =
+                        crate::platform_linux::resolve_linux_disk_targets(&inv_val);
+                    #[cfg(not(target_os = "linux"))]
+                    let mut fallback_targets = inventory_pd_targets(&inv_val);
+                    fallback_targets.retain(|(name, _)| {
+                        !native_done_devs.contains(name) && !native_done_nvme_stems.contains(name)
+                    });
+                    for (name, kind) in fallback_targets {
+                        if self.stop.load(Ordering::SeqCst) {
+                            return Err(crate::process::CANCELLED.into());
+                        }
+                        let usb_target = usb_target_for_device(&inv_val, &name);
+                        match self.probe_smart_target(&name, kind.as_deref(), Some(&usb_target)) {
+                            Ok(snapshot) => snapshots.push(snapshot),
+                            Err(e) => {
+                                if self.stop.load(Ordering::SeqCst)
+                                    || e == crate::process::CANCELLED
+                                {
+                                    return Err(crate::process::CANCELLED.into());
+                                }
+                                device_errors.push((name, e));
+                            }
+                        }
                     }
-                    if let Some(native) = platform::parse_pd_disk_number(&name)
-                        .and_then(|disk_num| platform::native_nvme_smart_snapshot(disk_num, &name))
-                    {
-                        let id = model::normalise_with_mode(&native, strict_now).id;
-                        if seen_ids.insert(id) {
-                            snapshots.push(native);
+                }
+                #[cfg(windows)]
+                if !used_pd_fallback && !device_errors.is_empty() && !snapshots.is_empty() {
+                    let strict_now = self.strict_health.load(Ordering::SeqCst);
+                    let mut seen_ids: HashSet<String> = snapshots
+                        .iter()
+                        .map(|s| model::normalise_with_mode(s, strict_now).id)
+                        .collect();
+                    for (name, _) in inventory_pd_targets(&inv_val) {
+                        if self.stop.load(Ordering::SeqCst) {
+                            return Err(crate::process::CANCELLED.into());
+                        }
+                        if let Some(native) = platform::parse_pd_disk_number(&name)
+                            .and_then(|num| platform::native_nvme_smart_snapshot(num, &name))
+                        {
+                            let id = model::normalise_with_mode(&native, strict_now).id;
+                            if seen_ids.insert(id) {
+                                snapshots.push(native);
+                            }
                         }
                     }
                 }
@@ -1345,6 +1449,14 @@ impl Core {
                 .into());
         }
         if action == "logs" {
+            #[cfg(target_os = "linux")]
+            if disk.protocol.as_deref() == Some("NVMe")
+                && crate::nvme_ioctl::validate_nvme_block_device_path(&disk.device)
+            {
+                if let Ok(native) = crate::platform_linux::query_native_nvme_logs(&disk.device) {
+                    return Ok(Self::logs(&native, self.is_en()));
+                }
+            }
             let mut args = vec!["-a".into()];
             args.extend(target);
             return match platform::smart(&self.config.smartctl, &args, &self.stop) {
@@ -1352,6 +1464,14 @@ impl Core {
                 Err(err) => {
                     if self.stop.load(Ordering::SeqCst) || err == crate::process::CANCELLED {
                         return Err(crate::process::CANCELLED.into());
+                    }
+                    #[cfg(target_os = "linux")]
+                    if disk.protocol.as_deref() == Some("NVMe") {
+                        if let Ok(native) =
+                            crate::platform_linux::query_native_nvme_logs(&disk.device)
+                        {
+                            return Ok(Self::logs(&native, self.is_en()));
+                        }
                     }
                     if let Some(native) = platform::native_nvme_logs_snapshot_for_disk(&disk) {
                         Ok(Self::logs(&native, self.is_en()))
