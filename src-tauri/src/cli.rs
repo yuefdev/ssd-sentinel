@@ -1,6 +1,6 @@
 use crate::{
     core::{Config, Core, JobRequest},
-    dev_workspace, paths, platform, report, tiering,
+    dev_workspace, exporter, monitor, paths, platform, report, tiering,
 };
 use serde_json::{json, Value};
 use std::{
@@ -10,6 +10,25 @@ use std::{
 };
 
 static REPLAY_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug)]
+pub struct CliCommon {
+    pub snapshot_dir: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
+    pub smartctl: Option<PathBuf>,
+    pub portable: bool,
+    pub json: bool,
+}
+
+pub(crate) struct ReplayDirGuard(Option<PathBuf>);
+
+impl Drop for ReplayDirGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
 
 struct EphemeralWriteUnlock<'a> {
     core: &'a Core,
@@ -58,15 +77,15 @@ fn resolve_cli_data_dir(
     }
 }
 
-fn build_core(
+pub(crate) fn build_core(
     snapshot_dir: Option<PathBuf>,
     explicit_data_dir: Option<PathBuf>,
     explicit_smartctl: Option<PathBuf>,
     portable_flag: bool,
-) -> Result<(std::sync::Arc<Core>, Option<PathBuf>), String> {
+) -> Result<(std::sync::Arc<Core>, ReplayDirGuard), String> {
     let (data_dir, should_cleanup, is_portable) =
         resolve_cli_data_dir(snapshot_dir.as_ref(), explicit_data_dir, portable_flag);
-    let cleanup = should_cleanup.then(|| data_dir.clone());
+    let cleanup = ReplayDirGuard(should_cleanup.then(|| data_dir.clone()));
     fs::create_dir_all(&data_dir).map_err(|e| format!("data_dir: {e}"))?;
     let core = Core::new(Config {
         smartctl: paths::resolve_smartctl(explicit_smartctl, None, None),
@@ -78,7 +97,7 @@ fn build_core(
     Ok((core, cleanup))
 }
 
-fn find_flag_value(args: &[String], flag: &str) -> Result<Option<String>, String> {
+pub(crate) fn find_flag_value(args: &[String], flag: &str) -> Result<Option<String>, String> {
     let eq_prefix = format!("{flag}=");
     for (i, arg) in args.iter().enumerate() {
         if let Some(val) = arg.strip_prefix(&eq_prefix) {
@@ -98,7 +117,7 @@ fn find_flag_value(args: &[String], flag: &str) -> Result<Option<String>, String
     Ok(None)
 }
 
-fn has_flag(args: &[String], flag: &str) -> bool {
+pub(crate) fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
 
@@ -115,6 +134,12 @@ fn positional_args(args: &[String]) -> Vec<String> {
                 | "--warn-temp"
                 | "--crit-temp"
                 | "--min-health"
+                | "--interval"
+                | "--webhook"
+                | "--webhook-format"
+                | "--telegram-chat-id"
+                | "--cooldown"
+                | "--bind"
         ) {
             if args.get(i + 1).is_some_and(|v| !v.starts_with("--")) {
                 i += 2;
@@ -133,6 +158,15 @@ fn positional_args(args: &[String]) -> Vec<String> {
     out
 }
 
+pub(crate) fn parse_u64_flag(args: &[String], flag: &str, default: u64) -> Result<u64, String> {
+    match find_flag_value(args, flag)? {
+        Some(raw) => raw
+            .parse::<u64>()
+            .map_err(|_| format!("Invalid {flag} value: {raw}")),
+        None => Ok(default),
+    }
+}
+
 fn parse_f64_flag(args: &[String], flag: &str, default: f64) -> Result<f64, String> {
     match find_flag_value(args, flag)? {
         Some(raw) => {
@@ -148,7 +182,7 @@ fn parse_f64_flag(args: &[String], flag: &str, default: f64) -> Result<f64, Stri
     }
 }
 
-fn parse_check_thresholds(args: &[String]) -> Result<(f64, f64, f64), String> {
+pub(crate) fn parse_check_thresholds(args: &[String]) -> Result<(f64, f64, f64), String> {
     let warn_temp = parse_f64_flag(args, "--warn-temp", 55.0)?;
     if warn_temp <= 0.0 {
         return Err("--warn-temp must be > 0".into());
@@ -276,15 +310,22 @@ GUI OPTIONS:
     --minimized               Start hidden if a system tray watcher is available
 
 CLI SUBCOMMANDS:
-    status [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
-    check  [--warn-temp <C>] [--crit-temp <C>] [--min-health <PCT>] [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
-           Exit codes: 0=OK, 1=WARNING, 2=CRITICAL, 3=ERROR
-    perf   [--json]
-    smart  <DISK_ID> [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
-    bench  <MOUNT_OR_LETTER> [--size-mib <N>] [--confirm] [--json] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
-    dev    <PATH> [--json]
-    tier   <DISK_ID> <MOUNT_OR_LETTER> [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
-    report <OUT_HTML_OR_JSON> [--redact] [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]",
+    status   [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
+    check    [--warn-temp <C>] [--crit-temp <C>] [--min-health <PCT>] [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
+             Exit codes: 0=OK, 1=WARNING, 2=CRITICAL, 3=ERROR
+    watch    [--interval <SEC>] [--warn-temp <C>] [--crit-temp <C>] [--min-health <PCT>]
+             [--webhook <URL>] [--webhook-format generic|discord|slack|ntfy|gotify|telegram]
+             [--telegram-chat-id <ID>] [--cooldown <SEC>] [--notify-recovery] [--once] [--json]
+             [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
+    exporter [--bind <ADDR>] [--interval <SEC>] [--warn-temp <C>] [--crit-temp <C>]
+             [--min-health <PCT>] [--once] [--snapshot-dir <DIR>] [--data-dir <DIR>]
+             [--smartctl <PATH>] [--portable]
+    perf     [--json]
+    smart    <DISK_ID> [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
+    bench    <MOUNT_OR_LETTER> [--size-mib <N>] [--confirm] [--json] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
+    dev      <PATH> [--json]
+    tier     <DISK_ID> <MOUNT_OR_LETTER> [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
+    report   <OUT_HTML_OR_JSON> [--redact] [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -370,9 +411,29 @@ pub fn run(args: &[String]) -> i32 {
     };
 
     let mut code = 0;
-    let mut temp_cleanup: Option<PathBuf> = None;
+    let mut temp_cleanup: Option<ReplayDirGuard> = None;
 
     match sub {
+        "watch" => {
+            let common = CliCommon {
+                snapshot_dir: snap,
+                data_dir: explicit_data_dir,
+                smartctl: explicit_smartctl,
+                portable: portable_flag,
+                json: json_mode,
+            };
+            code = monitor::run_watch(&common, args);
+        }
+        "exporter" => {
+            let common = CliCommon {
+                snapshot_dir: snap,
+                data_dir: explicit_data_dir,
+                smartctl: explicit_smartctl,
+                portable: portable_flag,
+                json: json_mode,
+            };
+            code = exporter::run_exporter(&common, args);
+        }
         "perf" => {
             let mut prev = Value::Null;
             match platform::performance(&mut prev, &std::sync::atomic::AtomicBool::new(false)) {
@@ -444,7 +505,7 @@ pub fn run(args: &[String]) -> i32 {
                         return if sub == "check" { 3 } else { 1 };
                     }
                 };
-            temp_cleanup = cleanup;
+            temp_cleanup = Some(cleanup);
             let state = core.state();
 
             match sub {
@@ -713,9 +774,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
 
-    if let Some(dir) = temp_cleanup {
-        let _ = fs::remove_dir_all(dir);
-    }
+    drop(temp_cleanup);
     code
 }
 
@@ -793,6 +852,37 @@ mod tests {
             Some("/bin/smartctl")
         );
         assert_eq!(positional_args(&extra_eq), vec!["bench", "/mnt/nvme"]);
+
+        let watch_args = vecs(&[
+            "watch",
+            "--interval",
+            "30",
+            "--webhook",
+            "https://example.com/hook",
+            "--webhook-format=telegram",
+            "--telegram-chat-id",
+            "-1001234567890",
+            "--cooldown",
+            "600",
+            "--notify-recovery",
+            "--once",
+        ]);
+        assert_eq!(positional_args(&watch_args), vec!["watch"]);
+        assert_eq!(
+            find_flag_value(&watch_args, "--telegram-chat-id")
+                .unwrap()
+                .as_deref(),
+            Some("-1001234567890")
+        );
+
+        let exporter_args = vecs(&[
+            "exporter",
+            "--bind",
+            "127.0.0.1:9477",
+            "--interval=15",
+            "--once",
+        ]);
+        assert_eq!(positional_args(&exporter_args), vec!["exporter"]);
     }
 
     #[test]

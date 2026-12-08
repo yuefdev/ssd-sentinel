@@ -10,7 +10,7 @@
 
 - [Home — SSD Sentinel Free Disk Health Monitor (Windows & Linux)](https://yuefdev.github.io/ssd-sentinel/): Overview, core features, screenshots, and verified Windows/Linux downloads.
 - [SSD Sentinel for Linux](https://yuefdev.github.io/ssd-sentinel/linux/): Pure-Rust `eframe`/`egui` architecture, DE compatibility, rootless UDisks2 SMART, Polkit helper, `io_uring`, and Btrfs/ZFS recovery.
-- [SSD Sentinel CLI & Monitoring](https://yuefdev.github.io/ssd-sentinel/cli/): `ssd-sentinel-cli` & `--cli` subcommands (`status`, `check`, `perf`, `smart`, `dev`, `tier`, `report`, `bench`).
+- [SSD Sentinel CLI & Monitoring](https://yuefdev.github.io/ssd-sentinel/cli/): `ssd-sentinel-cli` & `--cli` subcommands (`status`, `check`, `watch`, `exporter`, `perf`, `smart`, `dev`, `tier`, `report`, `bench`).
 - [SSD Sentinel vs CrystalDiskInfo](https://yuefdev.github.io/ssd-sentinel/crystaldiskinfo-alternative/): Honest open-source comparison with CrystalDiskInfo.
 - [Free Hard Disk Sentinel Alternative](https://yuefdev.github.io/ssd-sentinel/hard-disk-sentinel-alternative/): Feature-by-feature comparison with Hard Disk Sentinel.
 - [How to Check SSD Health on Windows 10 & 11](https://yuefdev.github.io/ssd-sentinel/ssd-health-check/): Step-by-step SMART, PowerShell, and physical warning-sign guide.

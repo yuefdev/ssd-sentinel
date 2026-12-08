@@ -37,5 +37,11 @@ package() {
   if [[ -f "packaging/linux/ssd-sentinel-check.timer" ]]; then
     install -Dm644 "packaging/linux/ssd-sentinel-check.timer" "${pkgdir}/usr/lib/systemd/user/ssd-sentinel-check.timer"
   fi
+  if [[ -f "packaging/linux/ssd-sentinel-watch.service" ]]; then
+    install -Dm644 "packaging/linux/ssd-sentinel-watch.service" "${pkgdir}/usr/lib/systemd/user/ssd-sentinel-watch.service"
+  fi
+  if [[ -f "packaging/linux/ssd-sentinel-exporter.service" ]]; then
+    install -Dm644 "packaging/linux/ssd-sentinel-exporter.service" "${pkgdir}/usr/lib/systemd/user/ssd-sentinel-exporter.service"
+  fi
   install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

@@ -1,0 +1,19 @@
+[Unit]
+Description=SSD Sentinel continuous storage health watcher
+Documentation=https://github.com/yuefdev/ssd-sentinel/blob/main/docs/CLI.md
+After=local-fs.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Add --webhook <URL> --webhook-format <fmt> --notify-recovery via:
+#   systemctl --user edit ssd-sentinel-watch.service
+ExecStart=/usr/bin/ssd-sentinel-cli watch --interval 60 --json
+Restart=on-failure
+RestartSec=10s
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+
+[Install]
+WantedBy=default.target

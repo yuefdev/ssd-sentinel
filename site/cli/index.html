@@ -29,7 +29,7 @@
         "@type": "Article",
         "headline": "SSD Sentinel CLI: Headless SMART Checks, JSON Telemetry & Automation",
         "datePublished": "2026-12-06",
-        "dateModified": "2026-12-06",
+        "dateModified": "2026-12-08",
         "author": { "@type": "Person", "name": "yuefdev" },
         "mainEntityOfPage": "https://yuefdev.github.io/ssd-sentinel/cli/"
       },
@@ -50,6 +50,14 @@
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "check returns standard monitoring exit codes: 0 for OK, 1 for WARNING (temperature >= warn threshold, incomplete SMART read, or health below minimum), 2 for CRITICAL (stale telemetry, critical SMART failure, or temperature >= crit threshold), and 3 for ERROR/UNKNOWN."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can SSD Sentinel send webhook alerts or expose Prometheus metrics?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Use ssd-sentinel-cli watch --webhook <URL> --webhook-format generic|discord|slack|ntfy|gotify|telegram for deduplicated alert and recovery webhooks, or ssd-sentinel-cli exporter --bind 127.0.0.1:9477 to expose Prometheus /metrics and /healthz alongside a prebuilt Grafana dashboard template."
             }
           }
         ]
@@ -96,7 +104,7 @@
     <h1>SSD Sentinel CLI — Monitoring Gates, JSON Telemetry &amp; Diagnostics</h1>
 
     <div class="answer-box">
-      <p><strong>Direct Answer:</strong> Use <code>ssd-sentinel-cli</code> (Windows console binary) or <code>ssd-sentinel --cli</code> (Linux single binary) to inspect drive health, run Nagios/systemd threshold gates (<code>check</code>), capture live I/O performance (<code>perf</code>), scan developer caches (<code>dev</code>), export redacted reports (<code>report --redact</code>), or run confirmed Direct-I/O benchmarks (<code>bench --confirm</code>) without opening a GUI window.</p>
+      <p><strong>Direct Answer:</strong> Use <code>ssd-sentinel-cli</code> (Windows console binary) or <code>ssd-sentinel --cli</code> (Linux single binary) to inspect drive health, run Nagios/systemd threshold gates (<code>check</code>), run continuous webhook alerts (<code>watch</code>), expose Prometheus <code>/metrics</code> (<code>exporter</code>), capture live I/O performance (<code>perf</code>), scan developer caches (<code>dev</code>), export redacted reports (<code>report --redact</code>), or run confirmed Direct-I/O benchmarks (<code>bench --confirm</code>) without opening a GUI window.</p>
     </div>
 
     <section>
@@ -118,7 +126,13 @@ ssd-sentinel-cli perf --json
 # 5. Redacted HTML or JSON report export
 ssd-sentinel-cli report ./sentinel-report.html --redact
 
-# 6. Direct-I/O benchmark (requires explicit --confirm per Safety Invariant S1)
+# 6. Continuous daemon with cooldown-deduplicated Discord/Slack/ntfy/Gotify/Telegram webhooks
+ssd-sentinel-cli watch --interval 60 --webhook https://discord.com/api/webhooks/... --webhook-format discord --notify-recovery
+
+# 7. Lightweight Prometheus /metrics &amp; /healthz exporter on localhost:9477
+ssd-sentinel-cli exporter --bind 127.0.0.1:9477 --interval 30
+
+# 8. Direct-I/O benchmark (requires explicit --confirm per Safety Invariant S1)
 ssd-sentinel-cli bench /tmp --size-mib 256 --confirm</code></pre>
       </div>
     </section>
@@ -143,6 +157,16 @@ ssd-sentinel-cli bench /tmp --size-mib 256 --confirm</code></pre>
             <tr>
               <td><code>check [--warn-temp C] [--crit-temp C] [--min-health PCT] [--json]</code></td>
               <td>Threshold gate returning exit code <code>0</code>, <code>1</code>, <code>2</code>, or <code>3</code></td>
+              <td>Strictly read-only</td>
+            </tr>
+            <tr>
+              <td><code>watch [--interval S] [--webhook URL] [--webhook-format FMT] [--cooldown S] [--notify-recovery] [--once] [--json]</code></td>
+              <td>Continuous daemon with state-transition + cooldown alert deduplication &amp; recovery webhooks</td>
+              <td>Strictly read-only</td>
+            </tr>
+            <tr>
+              <td><code>exporter [--bind ADDR] [--interval S] [--once]</code></td>
+              <td>Zero-dependency Prometheus <code>/metrics</code> &amp; <code>/healthz</code> server + Grafana template</td>
               <td>Strictly read-only</td>
             </tr>
             <tr>

@@ -1,0 +1,16 @@
+[Unit]
+Description=SSD Sentinel Prometheus metrics exporter
+Documentation=https://github.com/yuefdev/ssd-sentinel/blob/main/docs/CLI.md
+After=local-fs.target network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssd-sentinel-cli exporter --bind 127.0.0.1:9477 --interval 30
+Restart=on-failure
+RestartSec=10s
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+
+[Install]
+WantedBy=default.target

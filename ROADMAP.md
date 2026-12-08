@@ -105,8 +105,8 @@ Phase 2 reduces friction for external contributors across the ~61k-line codebase
 
 ## Phase 3 (`v2.0.0`) — Proactive Monitoring, Native Linux `ioctl` & CoW Intelligence
 
-- [ ] **Headless Background Daemon & Webhook / Prometheus Monitoring (`--cli watch` / `--cli exporter`)**:
-  - Lightweight background watcher with `systemd --user` / tray notifications, opt-in Discord/Telegram/Slack/ntfy/Gotify webhook alerts, and optional localhost Prometheus `/metrics` + Grafana dashboard template.
+- [x] **Headless Background Daemon & Webhook / Prometheus Monitoring (`--cli watch` / `--cli exporter`)**:
+  - Lightweight background watcher (`src-tauri/src/monitor.rs`) with state-transition + cooldown deduplication, recovery notifications (`--notify-recovery`), strict HTTP/HTTPS URL validation, graceful `SIGINT`/`SIGTERM`/Ctrl-C shutdown, and Discord/Telegram/Slack/ntfy/Gotify/generic webhooks; plus zero-HTTP-crate Prometheus `/metrics` & `/healthz` exporter (`src-tauri/src/exporter.rs`), systemd user units (`ssd-sentinel-{watch,exporter}.service`), and `packaging/monitoring/grafana-dashboard.json`.
 - [ ] **Native Linux NVMe & ATA `ioctl` SMART (`smartctl`-free Linux telemetry)**:
   - Direct `NVME_IOCTL_ADMIN_CMD` and `SG_IO` ATA PASS-THROUGH inside `platform_linux.rs` / `linux_priv.rs` while retaining `smartctl` for legacy USB/RAID bridges.
 - [ ] **Reflink (`FICLONE`), Hardlink & Btrfs Subvolume Awareness (`tiering.rs` & `dev_workspace.rs`)**:

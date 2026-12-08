@@ -95,7 +95,21 @@ jobs:
           if ($checkParsed.exit_code -ne 1 -or $checkParsed.status -cne "warning" -or -not $checkParsed.drives -or $checkParsed.drives.Count -le 0) {
             throw "Unexpected check JSON payload"
           }
-          Write-Host "ssd-sentinel-cli Windows smoke passed (status disks=$($statusParsed.disks.Count), check exit=$($checkParsed.exit_code))"
+
+          $watchJson = & ./src-tauri/target/debug/ssd-sentinel-cli.exe watch --snapshot-dir=src-tauri/tests/fixtures --once --json
+          if ($LASTEXITCODE -ne 0) { throw "ssd-sentinel-cli watch --once failed ($LASTEXITCODE)" }
+          $watchParsed = ($watchJson -join "`n") | ConvertFrom-Json
+          if (-not $watchParsed.drives -or $watchParsed.drives.Count -le 0 -or -not $watchParsed.notifications -or $watchParsed.notifications.Count -le 0) {
+            throw "Unexpected watch --once JSON payload"
+          }
+
+          $exporterMetrics = (& ./src-tauri/target/debug/ssd-sentinel-cli.exe exporter --snapshot-dir=src-tauri/tests/fixtures --once) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "ssd-sentinel-cli exporter --once failed ($LASTEXITCODE)" }
+          if ($exporterMetrics -notmatch "ssd_sentinel_up 1" -or $exporterMetrics -notmatch "ssd_sentinel_drives_total 3") {
+            throw "Unexpected exporter --once Prometheus output"
+          }
+
+          Write-Host "ssd-sentinel-cli Windows smoke passed (status disks=$($statusParsed.disks.Count), check exit=$($checkParsed.exit_code), watch+exporter OK)"
           $global:LASTEXITCODE = 0
           exit 0
 
@@ -250,6 +264,12 @@ jobs:
           test "$check_rc" -eq 1
           printf '%s' "$check_out" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (d.exit_code !== 1 || d.status !== "warning" || !Array.isArray(d.drives) || d.drives.length === 0) process.exit(1);'
           test "$bench_rc" -eq 2
+          ./src-tauri/target/release/ssd-sentinel --cli watch --snapshot-dir=src-tauri/tests/fixtures --once --json | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (!Array.isArray(d.drives) || d.drives.length !== 3 || !Array.isArray(d.notifications) || d.notifications.length === 0) process.exit(1);'
+          ./src-tauri/target/release/ssd-sentinel-cli watch --snapshot-dir=src-tauri/tests/fixtures --once --json | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (!Array.isArray(d.drives) || d.drives.length !== 3) process.exit(1);'
+          exporter_out="$(./src-tauri/target/release/ssd-sentinel --cli exporter --snapshot-dir=src-tauri/tests/fixtures --once)"
+          grep -q '^ssd_sentinel_up 1$' <<<"$exporter_out"
+          grep -q '^ssd_sentinel_drives_total 3$' <<<"$exporter_out"
+          ./src-tauri/target/release/ssd-sentinel-cli exporter --snapshot-dir=src-tauri/tests/fixtures --once | grep -q 'ssd_sentinel_drive_temperature_celsius{'
 
       - name: Install Linux packaging tools (rpm, desktop-file-utils)
         run: |
@@ -259,6 +279,7 @@ jobs:
       - name: Verify Linux packaging scripts, Scoop JSON, and build .deb/.rpm/AppDir packages
         run: |
           node -e 'JSON.parse(require("fs").readFileSync("packaging/scoop/ssd-sentinel.json","utf8"))'
+          node -e 'const g = JSON.parse(require("fs").readFileSync("packaging/monitoring/grafana-dashboard.json","utf8")); if (!Array.isArray(g.panels) || g.panels.length === 0) process.exit(1);'
           bash -n packaging/linux/*.sh packaging/linux/PKGBUILD packaging/linux/PKGBUILD-bin
           desktop-file-validate packaging/linux/com.ssdsentinel.desktop.desktop
 
@@ -268,12 +289,16 @@ jobs:
           grep -q 'usr/bin/ssd-sentinel$' <<<"$deb_contents"
           grep -q 'usr/bin/ssd-sentinel-cli$' <<<"$deb_contents"
           grep -q 'usr/lib/systemd/user/ssd-sentinel-check.timer$' <<<"$deb_contents"
+          grep -q 'usr/lib/systemd/user/ssd-sentinel-watch.service$' <<<"$deb_contents"
+          grep -q 'usr/lib/systemd/user/ssd-sentinel-exporter.service$' <<<"$deb_contents"
 
           ./packaging/linux/build-rpm.sh
           rpm_contents="$(rpm -qlp dist/ssd-sentinel-*.rpm)"
           grep -q '^/usr/bin/ssd-sentinel$' <<<"$rpm_contents"
           grep -q '^/usr/bin/ssd-sentinel-cli$' <<<"$rpm_contents"
           grep -q '^/usr/lib/systemd/user/ssd-sentinel-check.timer$' <<<"$rpm_contents"
+          grep -q '^/usr/lib/systemd/user/ssd-sentinel-watch.service$' <<<"$rpm_contents"
+          grep -q '^/usr/lib/systemd/user/ssd-sentinel-exporter.service$' <<<"$rpm_contents"
 
           ./packaging/linux/build-appimage.sh
           test -x dist/SSD-Sentinel.AppDir/usr/bin/ssd-sentinel

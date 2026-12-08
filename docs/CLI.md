@@ -29,17 +29,25 @@ ssd-sentinel [GUI_OPTIONS]
 
 | Flag | Supported Subcommands | Description |
 |---|---|---|
-| `--json` | `status`, `check`, `perf`, `smart`, `bench`, `dev`, `tier`, `report` | Emit machine-readable pretty JSON output (note: `bench` always outputs JSON result) |
-| `--snapshot-dir <DIR>` | `status`, `check`, `smart`, `tier`, `report`, `bench` | Run strictly read-only against synthetic fixture JSON files (e.g., `src-tauri/tests/fixtures`) |
-| `--data-dir <DIR>` | `status`, `check`, `smart`, `tier`, `report`, `bench` | Override SQLite (`history.sqlite3`) and `preferences.json` directory |
-| `--smartctl <PATH>` | `status`, `check`, `smart`, `tier`, `report`, `bench` | Override `smartctl` executable path |
-| `--portable` | `status`, `check`, `smart`, `tier`, `report`, `bench` | Resolve storage to `./data` beside the executable |
+| `--json` | `status`, `check`, `watch`, `perf`, `smart`, `bench`, `dev`, `tier`, `report` | Emit machine-readable JSON output (NDJSON lines for `watch`; `bench` always outputs JSON) |
+| `--snapshot-dir <DIR>` | `status`, `check`, `watch`, `exporter`, `smart`, `tier`, `report`, `bench` | Run strictly read-only against synthetic fixture JSON files (e.g., `src-tauri/tests/fixtures`) |
+| `--data-dir <DIR>` | `status`, `check`, `watch`, `exporter`, `smart`, `tier`, `report`, `bench` | Override SQLite (`history.sqlite3`) and `preferences.json` directory |
+| `--smartctl <PATH>` | `status`, `check`, `watch`, `exporter`, `smart`, `tier`, `report`, `bench` | Override `smartctl` executable path |
+| `--portable` | `status`, `check`, `watch`, `exporter`, `smart`, `tier`, `report`, `bench` | Resolve storage to `./data` beside the executable |
 | `--redact` | `report` | Redact serial numbers, WWN/EUI-64, API keys, and `data_dir` paths |
 | `--confirm` | `bench` | Required acknowledgement for Safety Invariant S1 before writing temporary benchmark payload |
 | `--size-mib <256\|1024\|4096>` | `bench` | Temporary benchmark payload size in MiB (default: `256`) |
-| `--warn-temp <C>` | `check` | Temperature warning threshold in °C (default: `55`) |
-| `--crit-temp <C>` | `check` | Temperature critical threshold in °C (default: `65`, must be `>= --warn-temp`) |
-| `--min-health <PCT>` | `check` | Minimum remaining health percentage before warning (`0..=100`, default: `50`) |
+| `--warn-temp <C>` | `check`, `watch`, `exporter` | Temperature warning threshold in °C (default: `55`) |
+| `--crit-temp <C>` | `check`, `watch`, `exporter` | Temperature critical threshold in °C (default: `65`, must be `>= --warn-temp`) |
+| `--min-health <PCT>` | `check`, `watch`, `exporter` | Minimum remaining health percentage before warning (`0..=100`, default: `50`) |
+| `--interval <SEC>` | `watch`, `exporter` | Poll / background refresh interval in seconds (`>= 1`, default: `60` for `watch`, `30` for `exporter`) |
+| `--webhook <URL>` | `watch` | HTTP/HTTPS webhook endpoint for alert & recovery notifications (`http://` / `https://` only) |
+| `--webhook-format <FMT>` | `watch` | Payload schema: `generic` (default), `discord`, `slack`, `ntfy`, `gotify`, `telegram` |
+| `--telegram-chat-id <ID>` | `watch` | Target Telegram chat/channel ID (required when `--webhook-format telegram`) |
+| `--cooldown <SEC>` | `watch` | Minimum seconds between repeat alerts for ongoing issues (`0` = transition-only, default: `900`) |
+| `--notify-recovery` | `watch` | Dispatch recovery webhook notification when an alerted drive returns to `ok` |
+| `--bind <ADDR>` | `exporter` | TCP socket bind address for Prometheus HTTP server (default: `127.0.0.1:9477`) |
+| `--once` | `watch`, `exporter` | Run one poll/render cycle, emit output, and exit cleanly (`0`) |
 
 All value flags support both `--flag value` and `--flag=value` forms.
 
@@ -74,6 +82,48 @@ ssd-sentinel --cli check --snapshot-dir src-tauri/tests/fixtures --json
 | `3` | **UNKNOWN / ERROR** | Invalid threshold flag values or core initialization error |
 
 - **Automated Linux monitoring:** Reference user units are provided in [`packaging/linux/ssd-sentinel-check.service`](../packaging/linux/ssd-sentinel-check.service) and [`packaging/linux/ssd-sentinel-check.timer`](../packaging/linux/ssd-sentinel-check.timer).
+
+### `watch` (Continuous Daemon & Webhook Alerting)
+Polls all drives on a fixed `--interval`, tracks per-drive alert states (`ok` / `warning` / `critical`), suppresses duplicate alerts during `--cooldown`, dispatches immediate escalation alerts (`warning -> critical`), optionally sends recovery alerts (`--notify-recovery`), and exits cleanly on `SIGINT` / `SIGTERM` / `Ctrl-C`.
+
+```bash
+# Single fixture poll with JSON output
+ssd-sentinel-cli watch --snapshot-dir src-tauri/tests/fixtures --once --json
+
+# Continuous Discord alerting with recovery notifications and 15-minute cooldown
+ssd-sentinel-cli watch \
+  --interval 60 \
+  --warn-temp 55 --crit-temp 65 --min-health 50 \
+  --webhook https://discord.com/api/webhooks/... \
+  --webhook-format discord \
+  --cooldown 900 --notify-recovery
+
+# Telegram Bot API alerting
+ssd-sentinel-cli watch \
+  --webhook https://api.telegram.org/bot<TOKEN>/sendMessage \
+  --webhook-format telegram \
+  --telegram-chat-id -1001234567890 \
+  --notify-recovery
+```
+
+- **Strict URL validation:** `--webhook` accepts only `http://` and `https://` endpoints without embedded credentials or control characters.
+- **Supported webhook formats (`--webhook-format`):** `generic`, `discord`, `slack`, `ntfy`, `gotify`, `telegram`.
+- **Reference Linux systemd user unit:** [`packaging/linux/ssd-sentinel-watch.service`](../packaging/linux/ssd-sentinel-watch.service).
+
+### `exporter` (Prometheus `/metrics` & `/healthz` Server)
+Runs a lightweight zero-external-HTTP-crate (`std::net::TcpListener`) Prometheus exporter with background snapshot refreshes so `/metrics` scrapes never block on `smartctl`.
+
+```bash
+# Print one Prometheus exposition snapshot to stdout and exit
+ssd-sentinel-cli exporter --snapshot-dir src-tauri/tests/fixtures --once
+
+# Serve /metrics and /healthz continuously on localhost:9477
+ssd-sentinel-cli exporter --bind 127.0.0.1:9477 --interval 30
+```
+
+- **Endpoints:** `GET /metrics` (Prometheus v0.0.4 text exposition), `GET /healthz` (JSON readiness/freshness summary), `GET /`.
+- **Exported Metrics:** `ssd_sentinel_up`, `ssd_sentinel_stale`, `ssd_sentinel_drives_total`, `ssd_sentinel_last_refresh_timestamp_seconds`, `ssd_sentinel_scrape_duration_seconds`, `ssd_sentinel_drive_check_severity`, `ssd_sentinel_drive_read_incomplete`, `ssd_sentinel_drive_health_percent`, `ssd_sentinel_drive_temperature_celsius`, `ssd_sentinel_drive_capacity_bytes`, `ssd_sentinel_drive_power_on_hours`, `ssd_sentinel_drive_power_cycles_total`, `ssd_sentinel_drive_written_bytes_total`, `ssd_sentinel_drive_read_bytes_total`, `ssd_sentinel_drive_percentage_used`, `ssd_sentinel_drive_media_errors_total`, `ssd_sentinel_drive_unsafe_shutdowns_total`.
+- **Grafana & systemd templates:** Import [`packaging/monitoring/grafana-dashboard.json`](../packaging/monitoring/grafana-dashboard.json) into Grafana and manage the daemon via [`packaging/linux/ssd-sentinel-exporter.service`](../packaging/linux/ssd-sentinel-exporter.service).
 
 ### `perf`
 Samples live per-disk throughput (MB/s), IOPS, and queue depth (`/proc/diskstats` on Linux, Win32 PDH/performance counters on Windows).

@@ -28,6 +28,8 @@ install -m755 %{_sourcedir}/ssd-sentinel %{buildroot}%{_bindir}/ssd-sentinel
 install -m755 %{_sourcedir}/ssd-sentinel-cli %{buildroot}%{_bindir}/ssd-sentinel-cli
 install -m644 %{_sourcedir}/ssd-sentinel-check.service %{buildroot}/usr/lib/systemd/user/ssd-sentinel-check.service
 install -m644 %{_sourcedir}/ssd-sentinel-check.timer %{buildroot}/usr/lib/systemd/user/ssd-sentinel-check.timer
+install -m644 %{_sourcedir}/ssd-sentinel-watch.service %{buildroot}/usr/lib/systemd/user/ssd-sentinel-watch.service
+install -m644 %{_sourcedir}/ssd-sentinel-exporter.service %{buildroot}/usr/lib/systemd/user/ssd-sentinel-exporter.service
 install -m644 %{_sourcedir}/com.ssdsentinel.desktop.desktop %{buildroot}%{_datadir}/applications/com.ssdsentinel.desktop.desktop
 install -m644 %{_sourcedir}/com.ssdsentinel.desktop.metainfo.xml %{buildroot}%{_datadir}/metainfo/com.ssdsentinel.desktop.metainfo.xml
 install -m644 %{_sourcedir}/com.ssdsentinel.desktop.policy %{buildroot}%{_datadir}/polkit-1/actions/com.ssdsentinel.desktop.policy
@@ -40,6 +42,8 @@ install -m644 %{_sourcedir}/icon-256.png %{buildroot}%{_datadir}/icons/hicolor/2
 %{_bindir}/ssd-sentinel-cli
 /usr/lib/systemd/user/ssd-sentinel-check.service
 /usr/lib/systemd/user/ssd-sentinel-check.timer
+/usr/lib/systemd/user/ssd-sentinel-watch.service
+/usr/lib/systemd/user/ssd-sentinel-exporter.service
 %{_datadir}/applications/com.ssdsentinel.desktop.desktop
 %{_datadir}/metainfo/com.ssdsentinel.desktop.metainfo.xml
 %{_datadir}/polkit-1/actions/com.ssdsentinel.desktop.policy

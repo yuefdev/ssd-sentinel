@@ -367,6 +367,8 @@ jobs:
              packaging/linux/99-ssd-sentinel.rules \
              packaging/linux/ssd-sentinel-check.service \
              packaging/linux/ssd-sentinel-check.timer \
+             packaging/linux/ssd-sentinel-watch.service \
+             packaging/linux/ssd-sentinel-exporter.service \
              packaging/linux/uninstall.sh \
              "$STAGE_DIR/packaging/linux/"
           cp src-tauri/icons/32x32.png "$STAGE_DIR/icons/32x32.png"

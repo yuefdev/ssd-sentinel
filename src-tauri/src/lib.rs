@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod core;
 pub mod dev_workspace;
+pub mod exporter;
 pub mod forensics;
 pub mod i18n;
 #[cfg(target_os = "linux")]
@@ -12,6 +13,7 @@ pub mod linux_priv;
 pub mod linux_udisks;
 pub mod media_repair;
 pub mod model;
+pub mod monitor;
 pub mod optimize;
 pub mod paths;
 pub mod platform;
