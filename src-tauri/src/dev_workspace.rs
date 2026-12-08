@@ -2380,6 +2380,7 @@ mod tests {
         fs::create_dir_all(&nm).unwrap();
         fs::create_dir_all(&store).unwrap();
         write(&proj.join("package.json"), b"{\"name\":\"demo\"}");
+        age(&proj.join("package.json"), 30);
 
         let pkg_a = nm.join("pkg_a.js");
         let pkg_b = nm.join("pkg_b.js");
@@ -2392,13 +2393,16 @@ mod tests {
         write(&ext_src, &vec![b's'; 4096]);
         fs::hard_link(&ext_src, &ext_link).unwrap();
 
-        let projects = scan_directory_projects(tmp.path());
-        assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].artifacts.len(), 1);
-        let art = &projects[0].artifacts[0];
+        // Use the test sandbox predicate so %TEMP% under Windows AppData is scannable.
+        let cfg = config(vec![tmp.path().to_path_buf()], vec![], vec![], &sandbox);
+        let analysis = analyze_dev_workspace_root(&cfg, "disk-cow", "C");
+        assert_eq!(analysis.projects.len(), 1);
+        assert_eq!(analysis.projects[0].artifacts.len(), 1);
+        let art = &analysis.projects[0].artifacts[0];
         assert_eq!(art.size_bytes, 8192 + 4096);
         assert_eq!(art.reclaimable_bytes, 8192);
         assert_eq!(art.hardlinked_files, 3);
         assert!(!art.cow_warnings.is_empty());
+        assert_eq!(analysis.total_reclaimable_bytes, 8192);
     }
 }
