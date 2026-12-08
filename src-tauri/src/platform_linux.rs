@@ -438,6 +438,24 @@ fn detect_bus_type(block_name: &str, block_dir: &Path) -> u64 {
     }
 }
 
+fn detect_usb_id(block_dir: &Path) -> Option<String> {
+    let resolved = fs::canonicalize(block_dir.join("device")).ok()?;
+    let mut cur = Some(resolved.as_path());
+    while let Some(dir) = cur {
+        let vid = read_trimmed(&dir.join("idVendor"));
+        let pid = read_trimmed(&dir.join("idProduct"));
+        if let (Some(v), Some(p)) = (vid, pid) {
+            return Some(format!(
+                "{}:{}",
+                v.to_ascii_lowercase(),
+                p.to_ascii_lowercase()
+            ));
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
 fn read_os_release_pretty() -> Option<String> {
     let txt = fs::read_to_string("/etc/os-release").ok()?;
     for line in txt.lines() {
@@ -716,6 +734,7 @@ pub fn inventory(cancel: &AtomicBool) -> Result<Value, String> {
         }
 
         let bus_type = detect_bus_type(&name, &bdir);
+        let usb_id = (bus_type == 7).then(|| detect_usb_id(&bdir)).flatten();
         let pcie = if bus_type == 17 {
             find_pcie_info(&bdir)
         } else {
@@ -764,6 +783,7 @@ pub fn inventory(cancel: &AtomicBool) -> Result<Value, String> {
             "nvme_model": nvme_model,
             "unique_ids": unique_ids,
             "bus_type": bus_type,
+            "usb_id": usb_id,
             "rotational": rotational,
             "disk_bytes": disk_bytes,
             "volumes": vols,

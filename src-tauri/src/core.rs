@@ -4,6 +4,7 @@ use crate::{
     optimize::OptimizeRequest,
     platform,
     store::Store,
+    usb_bridge::{self, SmartProbeRunner, UsbProbeTarget},
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -260,6 +261,60 @@ fn inventory_pd_targets(inventory: &Value) -> Vec<(String, Option<String>)> {
     out
 }
 
+fn usb_target_for_device(inventory: &Value, dev_name: &str) -> UsbProbeTarget {
+    for disk in inventory["disks"].as_array().into_iter().flatten() {
+        let matches_path = disk["device_path"].as_str() == Some(dev_name);
+        let matches_pd = disk["number"]
+            .as_u64()
+            .is_some_and(|n| format!("/dev/pd{n}") == dev_name);
+        if matches_path || matches_pd {
+            return UsbProbeTarget::new(
+                dev_name,
+                disk["bus_type"].as_u64() == Some(7),
+                disk["usb_id"].as_str(),
+                disk["serial"]
+                    .as_str()
+                    .or_else(|| disk["nvme_serial"].as_str()),
+                disk["model"]
+                    .as_str()
+                    .or_else(|| disk["nvme_model"].as_str()),
+            );
+        }
+    }
+    UsbProbeTarget::new(dev_name, false, None, None, None)
+}
+
+#[cfg(target_os = "linux")]
+fn append_missed_usb_targets(targets: &mut Vec<(String, Option<String>)>, inventory: &Value) {
+    for disk in inventory["disks"].as_array().into_iter().flatten() {
+        if disk["bus_type"].as_u64() != Some(7) {
+            continue;
+        }
+        if let Some(dev_path) = disk["device_path"].as_str() {
+            if !targets.iter().any(|(existing, _)| existing == dev_path) {
+                targets.push((dev_path.to_owned(), None));
+            }
+        }
+    }
+}
+
+struct CoreSmartRunner<'a> {
+    smartctl: &'a std::path::Path,
+    stop: &'a AtomicBool,
+}
+
+impl SmartProbeRunner for CoreSmartRunner<'_> {
+    fn run_smart(&self, device: &str, device_type: Option<&str>) -> Result<Value, String> {
+        let mut args = vec!["-i".into(), "-H".into(), "-A".into()];
+        if let Some(dt) = device_type {
+            args.push("-d".into());
+            args.push(dt.into());
+        }
+        args.push(device.into());
+        platform::smart(self.smartctl, &args, self.stop)
+    }
+}
+
 pub struct Permit(Arc<(Mutex<bool>, Condvar)>);
 impl Drop for Permit {
     fn drop(&mut self) {
@@ -435,9 +490,28 @@ impl Core {
         result
     }
 
-    fn probe_smart_target(&self, name: &str, kind: Option<&str>) -> Result<Value, String> {
+    fn probe_smart_target(
+        &self,
+        name: &str,
+        kind: Option<&str>,
+        usb_target: Option<&UsbProbeTarget>,
+    ) -> Result<Value, String> {
+        let cached_usb_kind = if usb_target.is_some_and(|t| t.is_usb)
+            && kind.is_none_or(|k| matches!(k, "sat" | "auto"))
+        {
+            usb_target.and_then(|t| {
+                lock(&self.store)
+                    .get_usb_bridge_probe(&t.cache_key, usb_bridge::DEFAULT_CACHE_TTL_SECS)
+                    .ok()
+                    .flatten()
+            })
+        } else {
+            None
+        };
+        let effective_kind = cached_usb_kind.as_deref().or(kind);
+
         let mut args = vec!["-i".into(), "-H".into(), "-A".into()];
-        if let Some(k) = kind {
+        if let Some(k) = effective_kind {
             args.push("-d".into());
             args.push(k.into());
         }
@@ -450,7 +524,7 @@ impl Core {
         {
             return Err(crate::process::CANCELLED.into());
         }
-        let smart_res = if let Some(_k) = kind {
+        let mut smart_res = if let Some(_k) = effective_kind {
             let need_retry = match &first {
                 Err(_) => true,
                 Ok(snap) => {
@@ -490,6 +564,25 @@ impl Core {
         } else {
             first
         };
+
+        let fallback_target = UsbProbeTarget::new(name, false, None, None, None);
+        let bridge_target = usb_target.unwrap_or(&fallback_target);
+        if usb_bridge::should_probe_usb_bridge(bridge_target.is_usb, &smart_res) {
+            let runner = CoreSmartRunner {
+                smartctl: &self.config.smartctl,
+                stop: &self.stop,
+            };
+            if let Some((bridge_snap, _winner_kind)) = usb_bridge::probe_usb_bridge_with_store(
+                &self.store,
+                bridge_target,
+                effective_kind,
+                usb_bridge::DEFAULT_CACHE_TTL_SECS,
+                &runner,
+            )? {
+                smart_res = Ok(bridge_snap);
+            }
+        }
+
         let mut chosen = match smart_res {
             Ok(snap) => {
                 if snap["smartctl"]["exit_status"].as_u64().unwrap_or(7) & 7 != 0
@@ -526,7 +619,7 @@ impl Core {
             .trim()
             .is_empty()
         {
-            chosen["device"]["type"] = json!(kind.unwrap_or("auto"));
+            chosen["device"]["type"] = json!(effective_kind.unwrap_or("auto"));
         }
         Ok(chosen)
     }
@@ -686,12 +779,16 @@ impl Core {
                     targets = inventory_pd_targets(&inv_val);
                 }
                 used_pd_fallback = true;
+            } else {
+                #[cfg(target_os = "linux")]
+                append_missed_usb_targets(&mut targets, &inv_val);
             }
             for (name, kind) in targets {
                 if self.stop.load(Ordering::SeqCst) {
                     return Err(crate::process::CANCELLED.into());
                 }
-                match self.probe_smart_target(&name, kind.as_deref()) {
+                let usb_target = usb_target_for_device(&inv_val, &name);
+                match self.probe_smart_target(&name, kind.as_deref(), Some(&usb_target)) {
                     Ok(snapshot) => snapshots.push(snapshot),
                     Err(e) => {
                         if self.stop.load(Ordering::SeqCst) || e == crate::process::CANCELLED {
@@ -710,7 +807,8 @@ impl Core {
                     if self.stop.load(Ordering::SeqCst) {
                         return Err(crate::process::CANCELLED.into());
                     }
-                    match self.probe_smart_target(&name, kind.as_deref()) {
+                    let usb_target = usb_target_for_device(&inv_val, &name);
+                    match self.probe_smart_target(&name, kind.as_deref(), Some(&usb_target)) {
                         Ok(snapshot) => snapshots.push(snapshot),
                         Err(e) => {
                             if self.stop.load(Ordering::SeqCst) || e == crate::process::CANCELLED {
@@ -2109,5 +2207,99 @@ impl Core {
         for worker in workers {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usb_target_for_device_extracts_usb_metadata_from_inventory() {
+        let inv = json!({
+            "disks": [
+                {
+                    "number": 2,
+                    "device_path": "/dev/sdb",
+                    "bus_type": 7,
+                    "usb_id": "152d:0583",
+                    "serial": "JM583-USB-01",
+                    "model": "JMicron USB NVMe"
+                },
+                {
+                    "number": 0,
+                    "device_path": "/dev/nvme0n1",
+                    "bus_type": 17,
+                    "serial": "NVME-0",
+                    "model": "Internal NVMe"
+                }
+            ]
+        });
+        let linux_usb = usb_target_for_device(&inv, "/dev/sdb");
+        assert!(linux_usb.is_usb);
+        assert_eq!(linux_usb.cache_key, "usb:152d:0583:JM583-USB-01");
+
+        let win_usb = usb_target_for_device(&inv, "/dev/pd2");
+        assert!(win_usb.is_usb);
+        assert_eq!(win_usb.cache_key, "usb:152d:0583:JM583-USB-01");
+
+        let internal = usb_target_for_device(&inv, "/dev/nvme0n1");
+        assert!(!internal.is_usb);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn core_probe_smart_target_probes_mock_smartctl_shim_and_uses_sqlite_cache() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let shim_path = dir.path().join("mock-smartctl");
+        let log_path = dir.path().join("calls.log");
+        let script = format!(
+            "#!/usr/bin/env sh\necho \"$*\" >> \"{}\"\ncase \"$*\" in\n  *\"-d sntjmicron\"*)\n    printf '{{\"model_name\":\"USB Enclosure JM583\",\"serial_number\":\"SN-JM-1\",\"device\":{{\"name\":\"/dev/sdb\",\"type\":\"sntjmicron\",\"protocol\":\"NVMe\"}},\"smartctl\":{{\"exit_status\":0}},\"smart_status\":{{\"passed\":true}},\"nvme_smart_health_information_log\":{{\"temperature\":41}}}}'\n    exit 0\n    ;;\n  *)\n    printf '{{\"smartctl\":{{\"exit_status\":2,\"messages\":[{{\"string\":\"Unknown USB bridge [0x152d:0x0583]\"}}]}}}}'\n    exit 2\n    ;;\nesac\n",
+            log_path.display()
+        );
+        std::fs::write(&shim_path, script).unwrap();
+        std::fs::set_permissions(&shim_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let core = Core::new(Config {
+            smartctl: shim_path,
+            data_dir: dir.path().join("data"),
+            snapshot_dir: None,
+        })
+        .unwrap();
+        let target = UsbProbeTarget::new(
+            "/dev/sdb",
+            true,
+            Some("152d:0583"),
+            Some("SN-JM-1"),
+            Some("USB Enclosure JM583"),
+        );
+
+        let first = core
+            .probe_smart_target("/dev/sdb", Some("sat"), Some(&target))
+            .unwrap();
+        assert_eq!(first["device"]["type"], "sntjmicron");
+        assert_eq!(first["model_name"], "USB Enclosure JM583");
+
+        let calls_before = std::fs::read_to_string(&log_path).unwrap();
+        let lines_before = calls_before.lines().count();
+        assert!(lines_before >= 3);
+
+        // Second call hits SQLite cache directly with `-d sntjmicron` in a single invocation!
+        let second = core
+            .probe_smart_target("/dev/sdb", Some("sat"), Some(&target))
+            .unwrap();
+        assert_eq!(second["device"]["type"], "sntjmicron");
+        let calls_after = std::fs::read_to_string(&log_path).unwrap();
+        let lines_after = calls_after.lines().count();
+        assert_eq!(lines_after, lines_before + 1);
+        assert!(calls_after
+            .lines()
+            .last()
+            .unwrap()
+            .contains("-d sntjmicron"));
+
+        core.shutdown();
     }
 }

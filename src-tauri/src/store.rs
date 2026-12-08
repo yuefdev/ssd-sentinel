@@ -39,7 +39,8 @@ impl Store {
             CREATE TABLE IF NOT EXISTS tier_jobs (sequence INTEGER PRIMARY KEY,job_id TEXT UNIQUE NOT NULL,disk_id TEXT NOT NULL,payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS optimizations (id INTEGER PRIMARY KEY,key TEXT UNIQUE NOT NULL,target TEXT NOT NULL,title TEXT NOT NULL,previous_value TEXT NOT NULL,applied_value TEXT NOT NULL,updated_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS surface_checkpoints (disk_id TEXT PRIMARY KEY,payload TEXT NOT NULL,updated_at TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS tier_moves (id TEXT PRIMARY KEY,source_path TEXT NOT NULL,target_path TEXT NOT NULL,source_letter TEXT NOT NULL,target_letter TEXT NOT NULL,is_dir INTEGER NOT NULL,junction_created INTEGER NOT NULL,size_bytes INTEGER NOT NULL,file_count INTEGER NOT NULL,direction TEXT NOT NULL,moved_at TEXT NOT NULL);").map_err(err)?;
+            CREATE TABLE IF NOT EXISTS tier_moves (id TEXT PRIMARY KEY,source_path TEXT NOT NULL,target_path TEXT NOT NULL,source_letter TEXT NOT NULL,target_letter TEXT NOT NULL,is_dir INTEGER NOT NULL,junction_created INTEGER NOT NULL,size_bytes INTEGER NOT NULL,file_count INTEGER NOT NULL,direction TEXT NOT NULL,moved_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS usb_bridge_cache (cache_key TEXT PRIMARY KEY,device_path TEXT NOT NULL,probe_type TEXT NOT NULL,usb_id TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);").map_err(err)?;
         Ok(Self { db })
     }
 
@@ -419,6 +420,83 @@ impl Store {
             .map_err(err)?;
         Ok(())
     }
+
+    pub fn get_usb_bridge_probe(
+        &mut self,
+        cache_key: &str,
+        ttl_secs: i64,
+    ) -> Result<Option<String>, String> {
+        let row = self.db.query_row(
+            "SELECT probe_type, updated_at FROM usb_bridge_cache WHERE cache_key=?",
+            params![cache_key],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        );
+        match row {
+            Ok((probe_type, updated_at)) => {
+                if ttl_secs >= 0 {
+                    let valid = chrono::DateTime::parse_from_rfc3339(&updated_at)
+                        .ok()
+                        .is_some_and(|dt| {
+                            Utc::now()
+                                .signed_duration_since(dt.with_timezone(&Utc))
+                                .num_seconds()
+                                <= ttl_secs
+                        });
+                    if !valid {
+                        let _ = self.delete_usb_bridge_probe(cache_key);
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(probe_type))
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(err(e)),
+        }
+    }
+
+    pub fn save_usb_bridge_probe(
+        &mut self,
+        cache_key: &str,
+        device_path: &str,
+        probe_type: &str,
+        usb_id: &str,
+    ) -> Result<(), String> {
+        self.save_usb_bridge_probe_at(
+            cache_key,
+            device_path,
+            probe_type,
+            usb_id,
+            &Utc::now().to_rfc3339(),
+        )
+    }
+
+    pub fn save_usb_bridge_probe_at(
+        &mut self,
+        cache_key: &str,
+        device_path: &str,
+        probe_type: &str,
+        usb_id: &str,
+        updated_at: &str,
+    ) -> Result<(), String> {
+        self.db
+            .execute(
+                "INSERT OR REPLACE INTO usb_bridge_cache(cache_key, device_path, probe_type, usb_id, updated_at)
+                 VALUES(?,?,?,?,?)",
+                params![cache_key, device_path, probe_type, usb_id, updated_at],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    pub fn delete_usb_bridge_probe(&mut self, cache_key: &str) -> Result<(), String> {
+        self.db
+            .execute(
+                "DELETE FROM usb_bridge_cache WHERE cache_key=?",
+                params![cache_key],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -531,5 +609,57 @@ mod tests {
         reopened.delete_tier_move("move-1").unwrap();
         assert!(reopened.get_tier_move("move-1").unwrap().is_none());
         assert_eq!(reopened.list_tier_moves().unwrap(), json!([]));
+    }
+
+    #[test]
+    fn usb_bridge_cache_persists_expires_by_ttl_and_invalidates_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("usb.sqlite3");
+        {
+            let mut store = Store::open(&db_path).unwrap();
+            store
+                .save_usb_bridge_probe("usb:0bda:9210:SN01", "/dev/sdb", "sntrealtek", "0bda:9210")
+                .unwrap();
+            assert_eq!(
+                store
+                    .get_usb_bridge_probe("usb:0bda:9210:SN01", 3600)
+                    .unwrap()
+                    .as_deref(),
+                Some("sntrealtek")
+            );
+            let expired = (Utc::now() - Duration::days(40)).to_rfc3339();
+            store
+                .save_usb_bridge_probe_at(
+                    "usb:152d:0583:OLD",
+                    "/dev/sdc",
+                    "sntjmicron",
+                    "152d:0583",
+                    &expired,
+                )
+                .unwrap();
+            assert_eq!(
+                store
+                    .get_usb_bridge_probe("usb:152d:0583:OLD", 30 * 86_400)
+                    .unwrap(),
+                None
+            );
+        }
+        let mut reopened = Store::open(&db_path).unwrap();
+        assert_eq!(
+            reopened
+                .get_usb_bridge_probe("usb:0bda:9210:SN01", 3600)
+                .unwrap()
+                .as_deref(),
+            Some("sntrealtek")
+        );
+        reopened
+            .delete_usb_bridge_probe("usb:0bda:9210:SN01")
+            .unwrap();
+        assert_eq!(
+            reopened
+                .get_usb_bridge_probe("usb:0bda:9210:SN01", 3600)
+                .unwrap(),
+            None
+        );
     }
 }

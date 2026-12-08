@@ -5,6 +5,10 @@ All notable changes to **SSD Sentinel** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **CoW, Hardlink & Btrfs Subvolume Awareness (`src-tauri/src/cow_fs.rs`):**
+  - Added `HardlinkTracker` (`(dev, ino)` deduplication via Unix `MetadataExt` and Win32 `GetFileInformationByHandle`), Linux `BTRFS_SUPER_MAGIC` / subvolume root (`ino == 256`) / `st_dev` boundary detection, and `FICLONE` reflink probing integrated into `tiering.rs` and `dev_workspace.rs` so multi-hardlink trees are never double-counted, external hardlinks do not overstate reclaimable bytes, and cross-subvolume moves/deletes are blocked.
+- **USB Bridge `smartctl` Auto-Probing & SQLite Cache (`src-tauri/src/usb_bridge.rs`):**
+  - Added ordered `smartctl -d` bridge probing (`sat`, `sat,12`, `sntjmicron`, `sntrealtek`, `sntasmedia`, `usbjmicron`, `usbcypress`, `usbsunplus`) integrated into `core.rs` and `platform_linux.rs` sysfs USB `idVendor:idProduct` discovery, persisted in SQLite `usb_bridge_cache` (`store.rs`) with TTL expiry and automatic invalidation fallback.
 - **Headless Watcher (`--cli watch`), Multi-Target Webhooks & Prometheus Exporter (`--cli exporter`):**
   - Added `src-tauri/src/monitor.rs` implementing `--cli watch` (`--interval`, `--warn-temp`, `--crit-temp`, `--min-health`, `--webhook`, `--webhook-format generic|discord|slack|ntfy|gotify|telegram`, `--telegram-chat-id`, `--cooldown`, `--notify-recovery`, `--once`, `--json`) with per-drive state-transition + cooldown alert deduplication, immediate escalation, strict `http://`/`https://` URL validation, and graceful `SIGINT`/`SIGTERM`/Ctrl-C shutdown.
   - Added `src-tauri/src/exporter.rs` implementing `--cli exporter` (`--bind`, `--interval`, `--warn-temp`, `--crit-temp`, `--min-health`, `--once`) using `std::net::TcpListener` with zero external HTTP server crates, background cached telemetry refresh, `/metrics` + `/healthz` endpoints, and Prometheus label value escaping (`\`, `"`, `\n`).

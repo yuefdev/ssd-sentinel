@@ -7,7 +7,7 @@
 //!   short allowlist of user-profile package caches. Source code, `.git` and `.env*` are never
 //!   touched and nested reparse points are unlinked, never followed.
 
-use crate::{model::Disk, process, tiering};
+use crate::{cow_fs, model::Disk, process, tiering};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -40,6 +40,14 @@ pub struct DevArtifact {
     pub size_bytes: u64,
     pub file_count: u64,
     pub clean_token: String,
+    #[serde(default)]
+    pub reclaimable_bytes: u64,
+    #[serde(default)]
+    pub hardlinked_files: u64,
+    #[serde(default)]
+    pub crosses_subvolume: bool,
+    #[serde(default)]
+    pub cow_warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,6 +81,14 @@ pub struct DevCacheItem {
     pub clean_token: Option<String>,
     pub note_tr: String,
     pub note_en: String,
+    #[serde(default)]
+    pub reclaimable_bytes: u64,
+    #[serde(default)]
+    pub hardlinked_files: u64,
+    #[serde(default)]
+    pub crosses_subvolume: bool,
+    #[serde(default)]
+    pub cow_warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -633,18 +649,41 @@ impl Budget {
     }
 }
 
-/// Bytes and file count below `root`; nested reparse points are skipped, never followed.
-fn dir_size(root: &Path, budget: &mut Budget) -> (u64, u64) {
-    let mut bytes = 0u64;
-    let mut files = 0u64;
+struct DirSizeReport {
+    unique_bytes: u64,
+    reclaimable_bytes: u64,
+    files: u64,
+    hardlinked_files: u64,
+    crosses_subvolume: bool,
+    warnings: Vec<String>,
+}
+
+/// Bytes and file count below `root`; deduplicates hardlinks by inode, respects subvolume
+/// boundaries, and never follows nested reparse points / symlinks.
+fn dir_size_cow(root: &Path, budget: &mut Budget) -> DirSizeReport {
+    #[cfg(unix)]
+    let root_dev = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(root).map(|m| m.dev()).ok()
+    };
+    #[cfg(not(unix))]
+    let root_dev: Option<u64> = None;
+
+    let is_btrfs_fs = cow_fs::is_btrfs(root);
+    let reflink_supported = cow_fs::supports_reflink_fs(root);
+    let mut tracker = cow_fs::HardlinkTracker::new();
+    let mut crosses_subvolume = cow_fs::is_btrfs_subvolume_root(root);
+    let mut scan_complete = true;
     let mut stack = vec![root.to_path_buf()];
+
     while let Some(dir) = stack.pop() {
         let Ok(read) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in read.flatten() {
             if !budget.tick_entry() {
-                return (bytes, files);
+                scan_complete = false;
+                break;
             }
             let Ok(ft) = entry.file_type() else {
                 continue;
@@ -652,21 +691,45 @@ fn dir_size(root: &Path, budget: &mut Budget) -> (u64, u64) {
             if ft.is_symlink() {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
             if meta_is_reparse(&meta) {
                 continue;
             }
             if meta.is_dir() {
-                stack.push(entry.path());
-            } else {
-                bytes = bytes.saturating_add(meta.len());
-                files += 1;
+                if cow_fs::crosses_subvolume_boundary(root_dev, &path, &meta) {
+                    crosses_subvolume = true;
+                    continue;
+                }
+                stack.push(path);
+            } else if meta.is_file() {
+                tracker.record_file(&path, &meta);
             }
         }
+        if !scan_complete {
+            break;
+        }
     }
-    (bytes, files)
+
+    let external_inodes = tracker.external_hardlink_inodes(scan_complete);
+    let reclaimable = tracker.reclaimable_bytes(scan_complete);
+    let warnings = cow_fs::build_cow_warnings(
+        tracker.hardlinked_files,
+        external_inodes,
+        crosses_subvolume,
+        is_btrfs_fs,
+        reflink_supported,
+    );
+    DirSizeReport {
+        unique_bytes: tracker.unique_bytes,
+        reclaimable_bytes: reclaimable,
+        files: tracker.file_entries,
+        hardlinked_files: tracker.hardlinked_files,
+        crosses_subvolume,
+        warnings,
+    }
 }
 
 fn modified_of(path: &Path) -> Option<SystemTime> {
@@ -814,8 +877,8 @@ fn build_project(
             if dir_has_protected_marker(&path) {
                 continue;
             }
-            let (size, files) = dir_size(&path, budget);
-            if files == 0 {
+            let report = dir_size_cow(&path, budget);
+            if report.files == 0 {
                 continue;
             }
             let path_str = path.to_string_lossy().into_owned();
@@ -824,8 +887,12 @@ fn build_project(
                 name,
                 clean_token: clean_token(disk_id, &path_str),
                 path: path_str,
-                size_bytes: size,
-                file_count: files,
+                size_bytes: report.unique_bytes,
+                file_count: report.files,
+                reclaimable_bytes: report.reclaimable_bytes,
+                hardlinked_files: report.hardlinked_files,
+                crosses_subvolume: report.crosses_subvolume,
+                cow_warnings: report.warnings,
             });
         }
     }
@@ -907,6 +974,9 @@ fn discover_projects(
                     continue;
                 }
             }
+            if cow_fs::crosses_subvolume_boundary(root_dev, &entry.path(), &meta) {
+                continue;
+            }
             if !meta.is_dir() || meta_is_reparse(&meta) {
                 continue;
             }
@@ -956,8 +1026,8 @@ fn cache_item(
         return None;
     }
     let is_junction = meta_is_reparse(&meta);
-    let (size, files) = dir_size(path, budget);
-    if !is_junction && size < min_bytes {
+    let report = dir_size_cow(path, budget);
+    if !is_junction && report.unique_bytes < min_bytes {
         return None;
     }
     let path_str = path.to_string_lossy().into_owned();
@@ -966,22 +1036,26 @@ fn cache_item(
         .and_then(|m| m.modified().ok())
         .map(days_since)
         .unwrap_or(0);
-    let can_clean = rule.can_clean && !is_junction;
+    let can_clean = rule.can_clean && !is_junction && !report.crosses_subvolume;
     Some(DevCacheItem {
         id: format!("cache-{}", sha16(&path_key(&path_str))),
         name: rule.name.to_owned(),
         name_en: rule.name_en.to_owned(),
         kind: rule.kind.to_owned(),
-        size_bytes: size,
-        file_count: files,
+        size_bytes: report.unique_bytes,
+        file_count: report.files,
         days_untouched: days,
         is_junction,
-        can_offload: !is_junction,
+        can_offload: !is_junction && !report.crosses_subvolume,
         can_clean,
         clean_token: can_clean.then(|| clean_token(disk_id, &path_str)),
         note_tr: rule.note_tr.to_owned(),
         note_en: rule.note_en.to_owned(),
         path: path_str,
+        reclaimable_bytes: report.reclaimable_bytes,
+        hardlinked_files: report.hardlinked_files,
+        crosses_subvolume: report.crosses_subvolume,
+        cow_warnings: report.warnings,
     })
 }
 
@@ -1419,6 +1493,13 @@ pub fn analyze_dev_workspace_root(
         .filter(|p| p.stale)
         .map(|p| p.artifact_bytes)
         .sum();
+    let stale_reclaimable_bytes: u64 = projects
+        .iter()
+        .filter(|p| p.stale)
+        .flat_map(|p| p.artifacts.iter())
+        .filter(|a| !a.crosses_subvolume)
+        .map(|a| a.reclaimable_bytes)
+        .sum();
     let total_cache_bytes: u64 = global_caches
         .iter()
         .filter(|c| !c.is_junction)
@@ -1428,9 +1509,9 @@ pub fn analyze_dev_workspace_root(
     let reclaimable_cache: u64 = global_caches
         .iter()
         .filter(|c| c.can_clean)
-        .map(|c| c.size_bytes)
+        .map(|c| c.reclaimable_bytes)
         .sum();
-    let total_reclaimable_bytes = stale_artifact_bytes.saturating_add(reclaimable_cache);
+    let total_reclaimable_bytes = stale_reclaimable_bytes.saturating_add(reclaimable_cache);
     let truncated = project_budget.exhausted || cache_budget.exhausted;
 
     let summary_tr = format!(
@@ -1717,6 +1798,9 @@ pub fn validate_cleanable_dev_path(
     if forbidden(path) {
         return Err("Sistem veya yasaklı yol temizlik için reddedildi.".into());
     }
+    if cow_fs::is_btrfs_subvolume_root(path) {
+        return Err("Btrfs subvolume boundary cannot be deleted by artifact cleanup.".into());
+    }
     let name = file_name_lower(path);
     if let Some(rule) = rule_for(&name) {
         let parent = path.parent().ok_or("Üst klasör belirlenemedi.")?;
@@ -1776,6 +1860,8 @@ fn clear_readonly(path: &Path) {
 fn remove_tree(
     dir: &Path,
     depth: usize,
+    root_dev: Option<u64>,
+    tracker: &mut cow_fs::HardlinkTracker,
     cancel: &AtomicBool,
     stats: &mut CleanStats,
     on_progress: &mut dyn FnMut(u64, u64),
@@ -1809,12 +1895,25 @@ fn remove_tree(
             continue;
         }
         if meta.is_dir() {
-            remove_tree(&path, depth + 1, cancel, stats, on_progress)?;
+            if cow_fs::crosses_subvolume_boundary(root_dev, &path, &meta) {
+                stats.skipped += 1;
+                continue;
+            }
+            remove_tree(
+                &path,
+                depth + 1,
+                root_dev,
+                tracker,
+                cancel,
+                stats,
+                on_progress,
+            )?;
             if std::fs::remove_dir(&path).is_err() {
                 stats.skipped += 1;
             }
             continue;
         }
+        let links = cow_fs::inspect_file_links(&path, &meta);
         let size = meta.len();
         let mut result = std::fs::remove_file(&path);
         if result.is_err() {
@@ -1823,7 +1922,8 @@ fn remove_tree(
         }
         match result {
             Ok(()) => {
-                stats.bytes = stats.bytes.saturating_add(size);
+                let unique_delta = tracker.record_links(size, links);
+                stats.bytes = stats.bytes.saturating_add(unique_delta);
                 stats.files += 1;
                 if stats.files.is_multiple_of(200) {
                     on_progress(stats.files, stats.bytes);
@@ -1847,12 +1947,29 @@ pub fn clean_dev_artifact_path(
     if cancel.load(Ordering::SeqCst) {
         return Err(process::CANCELLED.into());
     }
+    #[cfg(unix)]
+    let root_dev = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).map(|m| m.dev()).ok()
+    };
+    #[cfg(not(unix))]
+    let root_dev: Option<u64> = None;
+    let mut tracker = cow_fs::HardlinkTracker::new();
     let mut stats = CleanStats {
         bytes: 0,
         files: 0,
         skipped: 0,
     };
-    remove_tree(path, 0, cancel, &mut stats, on_progress)?;
+    remove_tree(
+        path,
+        0,
+        root_dev,
+        &mut tracker,
+        cancel,
+        &mut stats,
+        on_progress,
+    )?;
+    stats.bytes = tracker.reclaimable_bytes(stats.skipped == 0);
     let root_removed = std::fs::remove_dir(path).is_ok();
     let path_str = path.to_string_lossy().into_owned();
     Ok(json!({
@@ -2252,5 +2369,36 @@ mod tests {
         assert_eq!(drive_letter("\\\\?\\D:\\x").as_deref(), Some("D"));
         assert_eq!(drive_letter("relative\\x"), None);
         assert_eq!(drive_letter("C:"), None);
+    }
+
+    #[test]
+    fn dev_workspace_deduplicates_hardlinked_artifacts_and_tracks_external_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("my_app");
+        let nm = proj.join("node_modules");
+        let store = tmp.path().join("pnpm_store");
+        fs::create_dir_all(&nm).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        write(&proj.join("package.json"), b"{\"name\":\"demo\"}");
+
+        let pkg_a = nm.join("pkg_a.js");
+        let pkg_b = nm.join("pkg_b.js");
+        write(&pkg_a, &vec![b'a'; 8192]);
+        fs::hard_link(&pkg_a, &pkg_b).unwrap();
+
+        // External hardlink inside pnpm_store keeps shared.js non-reclaimable if only node_modules is deleted.
+        let ext_src = store.join("shared.js");
+        let ext_link = nm.join("shared.js");
+        write(&ext_src, &vec![b's'; 4096]);
+        fs::hard_link(&ext_src, &ext_link).unwrap();
+
+        let projects = scan_directory_projects(tmp.path());
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].artifacts.len(), 1);
+        let art = &projects[0].artifacts[0];
+        assert_eq!(art.size_bytes, 8192 + 4096);
+        assert_eq!(art.reclaimable_bytes, 8192);
+        assert_eq!(art.hardlinked_files, 3);
+        assert!(!art.cow_warnings.is_empty());
     }
 }

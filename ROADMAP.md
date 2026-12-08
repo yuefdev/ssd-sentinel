@@ -109,10 +109,12 @@ Phase 2 reduces friction for external contributors across the ~61k-line codebase
   - Lightweight background watcher (`src-tauri/src/monitor.rs`) with state-transition + cooldown deduplication, recovery notifications (`--notify-recovery`), strict HTTP/HTTPS URL validation, graceful `SIGINT`/`SIGTERM`/Ctrl-C shutdown, and Discord/Telegram/Slack/ntfy/Gotify/generic webhooks; plus zero-HTTP-crate Prometheus `/metrics` & `/healthz` exporter (`src-tauri/src/exporter.rs`), systemd user units (`ssd-sentinel-{watch,exporter}.service`), and `packaging/monitoring/grafana-dashboard.json`.
 - [ ] **Native Linux NVMe & ATA `ioctl` SMART (`smartctl`-free Linux telemetry)**:
   - Direct `NVME_IOCTL_ADMIN_CMD` and `SG_IO` ATA PASS-THROUGH inside `platform_linux.rs` / `linux_priv.rs` while retaining `smartctl` for legacy USB/RAID bridges.
-- [ ] **Reflink (`FICLONE`), Hardlink & Btrfs Subvolume Awareness (`tiering.rs` & `dev_workspace.rs`)**:
-  - Inspect `st_nlink > 1`, Btrfs subvolume boundaries, and CoW reflinks before calculating reclaimable space or moving directories.
-- [ ] **Read-Only Space Breakdown & USB Bridge Auto-Probing**:
-  - Fast read-only `$MFT`/parallel-walk space treemap and automatic USB-SATA/USB-NVMe `smartctl` `-d` bridge probing cached in SQLite.
+- [x] **Reflink (`FICLONE`), Hardlink & Btrfs Subvolume Awareness (`src-tauri/src/cow_fs.rs`, `tiering.rs` & `dev_workspace.rs`)**:
+  - Inspect `st_nlink > 1` (and Win32 `BY_HANDLE_FILE_INFORMATION` on Windows), deduplicate `(dev, ino)` inode byte counts, detect Btrfs subvolume boundaries (`BTRFS_SUPER_MAGIC` / `ino == 256`), and probe CoW reflink (`FICLONE`) capability before calculating reclaimable space or relocating directories.
+- [x] **Automatic USB-SATA / USB-NVMe `smartctl` `-d` Bridge Auto-Probing & SQLite Cache (`src-tauri/src/usb_bridge.rs`, `store.rs`, `core.rs`)**:
+  - Ordered probing across `sat`, `sat,12`, `sntjmicron`, `sntrealtek`, `sntasmedia`, `usbjmicron`, `usbcypress`, `usbsunplus` with TTL-backed SQLite caching (`usb_bridge_cache`) and automatic invalidation fallback.
+- [ ] **Read-Only Space Breakdown**:
+  - Fast read-only `$MFT`/parallel-walk space treemap across drives and mount points.
 
 ---
 

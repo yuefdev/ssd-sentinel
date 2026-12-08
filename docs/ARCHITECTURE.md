@@ -23,7 +23,7 @@ flowchart TB
         Guard["Default Read-Only Guard (read_only_guard: AtomicBool)"]
         Token["Deterministic IPC Token & Serde deny_unknown_fields"]
         Permit["Single-Flight Concurrency Permit (Mutex + Condvar)"]
-        Store["SQLite History & Rollback Store (src-tauri/src/store.rs · 11 tables)"]
+        Store["SQLite History & Rollback Store (src-tauri/src/store.rs · 12 tables)"]
     end
 
     subgraph Engines["Specialized Storage Engines"]
@@ -80,7 +80,9 @@ flowchart TB
 | [`jobs.rs`](../src-tauri/src/jobs.rs) | Win32 IOCP Direct-I/O benchmark, file read/write surface checks | Temp payload on target volume | None | **Yes** (except `defrag /A`) |
 | [`surface_heal.rs`](../src-tauri/src/surface_heal.rs) | Raw LBA 200-zone scan, 4K sector micro-probe, pinpoint relocation, quarantine | `physical_scan`: Read-only; repair/isolate: Mutating | None | **Yes** for repair/isolate |
 | [`tiering.rs`](../src-tauri/src/tiering.rs) | Hot/cold candidate scoring, SHA-256 relocation, `FSCTL_SET_REPARSE_POINT` junctions | Analysis: Read-only; relocate/rollback/tier job: Mutating | None | **Yes** for relocate/rollback/tier jobs |
+| [`cow_fs.rs`](../src-tauri/src/cow_fs.rs) | Hardlink `(dev, ino)` deduplication, Btrfs subvolume boundary detection (`statfs` / `ino == 256`), and Linux `FICLONE` reflink awareness | **Strictly Read-Only** (`try_ficlone` opt-in helper) | None | No |
 | [`dev_workspace.rs`](../src-tauri/src/dev_workspace.rs) | Developer project artifact radar, AI model/package cache & WSL/Docker VHDX discovery, allowlisted safe cleaning | Analysis: Read-only; `clean_dev_artifact`: Mutating | None | **Yes** for `clean_dev_artifact` |
+| [`usb_bridge.rs`](../src-tauri/src/usb_bridge.rs) | Ordered USB-SATA/USB-NVMe `smartctl -d` bridge probing (`sat` .. `usbsunplus`) with SQLite cache & invalidation | Read-only SMART probe | None | No |
 | [`optimize.rs`](../src-tauri/src/optimize.rs) | Write cache IOCTL, TRIM/`fstrim.timer`, PCIe ASPM, hibernation/`vm.swappiness`, `io_scheduler`, OP shrink/extend, `long_paths`, `ntfs_8dot3`, `compact_wsl_vhdx` | `query_op_bounds`: Read-only; mutations: Mutating | None | **Yes** (except `query_op_bounds`, `autostart`) |
 | [`platform_linux.rs`](../src-tauri/src/platform_linux.rs) | `/sys/block`, `/sys/class/nvme`, `/proc/self/mountinfo`, `/proc/diskstats`, `FS_IOC_FIEMAP`, `FITRIM` | Read-only hardware telemetry (`fstrim` gated) | None | Only `FITRIM` |
 | [`linux_udisks.rs`](../src-tauri/src/linux_udisks.rs) | Pure-Rust `zbus` D-Bus `org.freedesktop.UDisks2` SMART telemetry | Read-only D-Bus query | None | No |
@@ -114,9 +116,9 @@ See [`docs/LINUX.md`](LINUX.md) and [`docs/CLI.md`](CLI.md) for Linux desktop co
 
 ## 4. Local SQLite Persistence (`store.rs`)
 
-All operational history, checkpoints, and rollback baselines stay in `%LOCALAPPDATA%\SSD Sentinel\history.sqlite3` across **11 tables**:
+All operational history, checkpoints, and rollback baselines stay in `%LOCALAPPDATA%\SSD Sentinel\history.sqlite3` across **12 tables**:
 
-- **Telemetry & Alerts:** `samples` (90-day retention, up to 720 samples per disk queried), `events` (up to 200 latest threshold/counter deltas).
+- **Telemetry & Alerts:** `samples` (90-day retention, up to 720 samples per disk queried), `events` (up to 200 latest threshold/counter deltas), `usb_bridge_cache` (TTL-backed `(usb_id, serial/device) -> smartctl -d` mappings).
 - **Job Archives (latest 20 per table):** `benchmarks`, `surface_scans`, `defrag_jobs`, `autopilot_jobs`, `recovery_jobs`, `tier_jobs`.
 - **Crash-Safe Resumption & Rollback State:**
   - `surface_checkpoints` — persisted every 5 completed LBA zones so interrupted full scans can resume safely (`resume: true`).

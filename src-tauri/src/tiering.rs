@@ -1,5 +1,6 @@
 use crate::{
     core::{lock, Core, JobRequest},
+    cow_fs,
     jobs::{autopilot_hdd_defrag_guard_for_lang, cancelled, phase_bi},
     model::Disk,
     platform, process,
@@ -800,21 +801,42 @@ impl ScanState {
     }
 }
 
+struct RollupInfo {
+    unique_bytes: u64,
+    apparent_bytes: u64,
+    reclaimable_bytes: u64,
+    file_count: u64,
+    days_untouched: u64,
+    hardlinked_files: u64,
+    is_btrfs: bool,
+    crosses_subvolume: bool,
+    reflink_supported: bool,
+    warnings: Vec<String>,
+}
+
 /// Rolls up total size, file count, and most recent touch age (`min days_untouched`)
-/// inside `dir`, strictly respecting scan entry/time budgets and skipping reparse points.
-fn rollup_directory(dir: &Path, root: &Path, state: &mut ScanState) -> (u64, u64, u64) {
+/// inside `dir`, deduplicating hardlinks by `(dev, ino)`, detecting Btrfs subvolume boundaries,
+/// and strictly respecting scan entry/time budgets and skipping reparse points.
+fn rollup_directory(dir: &Path, root: &Path, state: &mut ScanState) -> RollupInfo {
     #[cfg(unix)]
     let root_dev = {
         use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(root).map(|m| m.dev()).ok()
+        std::fs::symlink_metadata(root).map(|m| m.dev()).ok()
     };
+    #[cfg(not(unix))]
+    let root_dev: Option<u64> = None;
+
+    let is_btrfs_fs = cow_fs::is_btrfs(dir);
+    let reflink_supported = cow_fs::supports_reflink_fs(dir);
+    let mut crosses_subvolume = cow_fs::is_btrfs_subvolume_root(dir);
+    let mut tracker = cow_fs::HardlinkTracker::new();
+    let mut scan_complete = true;
     let mut stack = vec![(dir.to_path_buf(), 0usize)];
-    let mut total_bytes = 0u64;
-    let mut file_count = 0u64;
     let mut min_days = u64::MAX;
 
     while let Some((cur, depth)) = stack.pop() {
         if state.budget_exhausted() || depth > 6 {
+            scan_complete = false;
             break;
         }
         if is_existing_reparse(&cur) {
@@ -825,6 +847,7 @@ fn rollup_directory(dir: &Path, root: &Path, state: &mut ScanState) -> (u64, u64
         };
         for entry in rd.filter_map(Result::ok) {
             if state.budget_exhausted() {
+                scan_complete = false;
                 break;
             }
             state.entries_visited += 1;
@@ -837,29 +860,29 @@ fn rollup_directory(dir: &Path, root: &Path, state: &mut ScanState) -> (u64, u64
                     continue;
                 }
             }
-            let Ok(meta) = entry.metadata() else {
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
                 continue;
             };
-            #[cfg(unix)]
-            if let Some(r_dev) = root_dev {
-                use std::os::unix::fs::MetadataExt;
-                if meta.dev() != r_dev {
+            if meta.is_dir() {
+                if cow_fs::crosses_subvolume_boundary(root_dev, &p, &meta) {
+                    crosses_subvolume = true;
                     continue;
                 }
-            }
-            if meta.is_dir() {
                 if depth < 6 && stack.len() < 1024 {
                     stack.push((p, depth + 1));
+                } else {
+                    scan_complete = false;
                 }
             } else if meta.is_file() {
                 let sz = meta.len();
-                total_bytes = total_bytes.saturating_add(sz);
-                file_count = file_count.saturating_add(1);
+                let unique_delta = tracker.record_file(&p, &meta);
                 let d = days_since_touched(&meta, state.now);
                 if d < min_days {
                     min_days = d;
                 }
-                state.sample_extents(&p, sz);
+                if unique_delta > 0 {
+                    state.sample_extents(&p, sz);
+                }
             }
         }
     }
@@ -869,7 +892,27 @@ fn rollup_directory(dir: &Path, root: &Path, state: &mut ScanState) -> (u64, u64
             .map(|m| days_since_touched(&m, state.now))
             .unwrap_or(0);
     }
-    (total_bytes, file_count, min_days)
+    let external_inodes = tracker.external_hardlink_inodes(scan_complete);
+    let reclaimable = tracker.reclaimable_bytes(scan_complete);
+    let warnings = cow_fs::build_cow_warnings(
+        tracker.hardlinked_files,
+        external_inodes,
+        crosses_subvolume,
+        is_btrfs_fs,
+        reflink_supported,
+    );
+    RollupInfo {
+        unique_bytes: tracker.unique_bytes,
+        apparent_bytes: tracker.apparent_bytes,
+        reclaimable_bytes: reclaimable,
+        file_count: tracker.file_entries,
+        days_untouched: min_days,
+        hardlinked_files: tracker.hardlinked_files,
+        is_btrfs: is_btrfs_fs,
+        crosses_subvolume,
+        reflink_supported,
+        warnings,
+    }
 }
 
 /// Read-only replay-safe builder: never touches the live filesystem, computes companion
@@ -982,16 +1025,44 @@ pub fn analyze_volume_root(
             if has_forbidden_components(rel, Some(is_dir)) {
                 return;
             }
-            let (item_size, file_count, days_untouched) = if is_dir {
+            let rollup = if is_dir {
                 rollup_directory(&item_path, root, state)
             } else {
-                let Ok(meta) = std::fs::metadata(&item_path) else {
+                let Ok(meta) = std::fs::symlink_metadata(&item_path) else {
                     return;
                 };
                 let sz = meta.len();
+                let links = cow_fs::inspect_file_links(&item_path, &meta);
+                let is_btrfs_fs = cow_fs::is_btrfs(&item_path);
+                let reflink_supported = cow_fs::supports_reflink_fs(&item_path);
+                let external = u64::from(links.nlink > 1);
+                let hardlinked = u64::from(links.nlink > 1);
+                let reclaimable = if links.nlink > 1 { 0 } else { sz };
+                let warnings = cow_fs::build_cow_warnings(
+                    hardlinked,
+                    external,
+                    false,
+                    is_btrfs_fs,
+                    reflink_supported,
+                );
                 state.sample_extents(&item_path, sz);
-                (sz, 1, days_since_touched(&meta, state.now))
+                RollupInfo {
+                    unique_bytes: sz,
+                    apparent_bytes: sz,
+                    reclaimable_bytes: reclaimable,
+                    file_count: 1,
+                    days_untouched: days_since_touched(&meta, state.now),
+                    hardlinked_files: hardlinked,
+                    is_btrfs: is_btrfs_fs,
+                    crosses_subvolume: false,
+                    reflink_supported,
+                    warnings,
+                }
             };
+            if rollup.crosses_subvolume {
+                return;
+            }
+            let item_size = rollup.unique_bytes;
             let min_threshold = if is_dir {
                 min_size_bytes.saturating_mul(2)
             } else {
@@ -1000,7 +1071,8 @@ pub fn analyze_volume_root(
             if item_size == 0 || item_size < min_threshold {
                 return;
             }
-            let Some(scored) = score_unchecked(rel, is_dir, item_size, days_untouched, is_ssd)
+            let Some(scored) =
+                score_unchecked(rel, is_dir, item_size, rollup.days_untouched, is_ssd)
             else {
                 return;
             };
@@ -1021,15 +1093,22 @@ pub fn analyze_volume_root(
                 .unwrap_or_else(|| item_path.to_string_lossy().into_owned());
             raw_candidates.push((
                 score,
-                item_size,
+                rollup.reclaimable_bytes,
                 json!({
                     "id": candidate_id(&item_path),
                     "name": name,
                     "path": item_path.to_string_lossy(),
                     "is_dir": is_dir,
                     "size_bytes": item_size,
-                    "file_count": file_count,
-                    "days_untouched": days_untouched,
+                    "apparent_size_bytes": rollup.apparent_bytes,
+                    "reclaimable_bytes": rollup.reclaimable_bytes,
+                    "file_count": rollup.file_count,
+                    "hardlinked_files": rollup.hardlinked_files,
+                    "is_btrfs": rollup.is_btrfs,
+                    "crosses_subvolume": rollup.crosses_subvolume,
+                    "reflink_capable": rollup.reflink_supported,
+                    "cow_warnings": rollup.warnings,
+                    "days_untouched": rollup.days_untouched,
                     "category": scored.category,
                     "score": score,
                     "reason_tr": scored.reason_tr,
@@ -1440,6 +1519,22 @@ fn copy_file_verified_with(
 }
 
 fn inspect_tree(src: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>, u64), String> {
+    if cow_fs::is_btrfs_subvolume_root(src) {
+        return Err("Directory is a Btrfs subvolume root; relocation blocked for safety.".into());
+    }
+    let src_meta = std::fs::symlink_metadata(src)
+        .map_err(|e| format!("Klasör okunamadı ({}): {e}", src.display()))?;
+    #[cfg(unix)]
+    let src_dev = {
+        use std::os::unix::fs::MetadataExt;
+        Some(src_meta.dev())
+    };
+    #[cfg(not(unix))]
+    let src_dev: Option<u64> = {
+        let _ = &src_meta;
+        None
+    };
+
     let mut subdirs = Vec::new();
     let mut files = Vec::new();
     let mut total_bytes = 0u64;
@@ -1467,10 +1562,15 @@ fn inspect_tree(src: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>, u64), String>
                 .strip_prefix(src)
                 .map_err(|e| e.to_string())?
                 .to_path_buf();
-            let meta = entry
-                .metadata()
-                .map_err(|e| format!("Öğe bilgisi okunamadı: {e}"))?;
+            let meta =
+                std::fs::symlink_metadata(&p).map_err(|e| format!("Öğe bilgisi okunamadı: {e}"))?;
             if meta.is_dir() {
+                if cow_fs::crosses_subvolume_boundary(src_dev, &p, &meta) {
+                    return Err(
+                        "Directory crosses a Btrfs subvolume or mount boundary; relocation blocked for safety."
+                            .into(),
+                    );
+                }
                 subdirs.push(rel);
                 stack.push(p);
             } else if meta.is_file() {
@@ -3695,5 +3795,78 @@ mod tests {
         assert_eq!(std::fs::read(folder.join("a.bin")).unwrap(), buf_a);
         assert_eq!(std::fs::read(folder.join("b.bin")).unwrap(), buf_b);
         assert_eq!(std::fs::read(folder.join("c.bin")).unwrap(), buf_c);
+    }
+
+    #[test]
+    fn analyze_volume_root_deduplicates_hardlinked_candidate_sizes() {
+        let root = tempfile::tempdir().unwrap();
+        let downloads = root.path().join("Users").join("demo").join("Downloads");
+        let pack = downloads.join("ArchivePack");
+        std::fs::create_dir_all(&pack).unwrap();
+
+        let p1 = pack.join("blob_1.iso");
+        let p2 = pack.join("blob_2.iso");
+        std::fs::write(&p1, vec![0x5Au8; 64 * 1024]).unwrap();
+        std::fs::hard_link(&p1, &p2).unwrap();
+
+        let disk = Disk {
+            id: "ssd-cow-test".into(),
+            stable_identity: true,
+            device: "/dev/nvme0n1".into(),
+            device_type: "nvme".into(),
+            model: "Demo NVMe".into(),
+            serial: Some("SN-COW-1".into()),
+            firmware: None,
+            kind: "NVMe SSD".into(),
+            protocol: Some("NVMe".into()),
+            metrics: json!({}),
+            health: crate::model::Health {
+                percent: Some(95),
+                status: "ok".into(),
+                method: None,
+                explanation: "ok".into(),
+            },
+            smart: Vec::new(),
+            alerts: Vec::new(),
+            capabilities: json!({}),
+            interface: None,
+            logical_block_size: None,
+            physical_block_size: None,
+            rotation_rate: Some(0),
+            nvme_eui64: Vec::new(),
+            nvme_nguid: Vec::new(),
+            wwn: None,
+            source_time: None,
+            os_disk_number: None,
+            os_serial: None,
+            os_model: None,
+            volumes: vec![json!({
+                "letter": "/",
+                "filesystem": "btrfs",
+                "size_bytes": 500_000_000_000_u64,
+                "free_bytes": 100_000_000_000_u64
+            })],
+            bus_link: Value::Null,
+            optimization: Value::Null,
+            read_incomplete: false,
+            read_warning: None,
+        };
+
+        let res = analyze_volume_root(
+            root.path(),
+            std::slice::from_ref(&disk),
+            &disk,
+            "/",
+            &[],
+            1024,
+        )
+        .unwrap();
+        let cands = res["candidates"].as_array().unwrap();
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0]["size_bytes"], 64 * 1024);
+        assert_eq!(cands[0]["apparent_size_bytes"], 128 * 1024);
+        assert_eq!(cands[0]["reclaimable_bytes"], 64 * 1024);
+        assert_eq!(cands[0]["hardlinked_files"], 2);
+        assert_eq!(res["total_reclaimable_bytes"], 64 * 1024);
     }
 }

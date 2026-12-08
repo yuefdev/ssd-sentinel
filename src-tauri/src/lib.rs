@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod core;
+pub mod cow_fs;
 pub mod dev_workspace;
 pub mod exporter;
 pub mod forensics;
@@ -26,6 +27,7 @@ pub mod store;
 pub mod surface_heal;
 pub mod surface_triage;
 pub mod tiering;
+pub mod usb_bridge;
 
 #[cfg(all(target_os = "linux", feature = "native-gui"))]
 pub mod native_gui;
