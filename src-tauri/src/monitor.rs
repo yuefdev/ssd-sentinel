@@ -1017,6 +1017,7 @@ pub fn run_watch(common: &CliCommon, args: &[String]) -> i32 {
     }
 
     core.shutdown();
+    drop(core);
     drop(cleanup);
     exit_code
 }
@@ -1317,9 +1318,11 @@ mod tests {
         });
 
         let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let tmp_data = tempfile::tempdir().unwrap();
         let args: Vec<String> = [
             "watch",
             &format!("--snapshot-dir={}", fixtures.to_string_lossy()),
+            &format!("--data-dir={}", tmp_data.path().to_string_lossy()),
             "--once",
             "--json",
             "--interval",

@@ -986,6 +986,25 @@ mod tests {
 
         let missing_id_args = vecs(&["smart", "--snapshot-dir", &fixtures_str]);
         assert_eq!(run(&missing_id_args), 2);
+
+        assert_eq!(
+            run(&vecs(&[
+                "watch",
+                &format!("--snapshot-dir={fixtures_str}"),
+                "--once",
+                "--json"
+            ])),
+            0
+        );
+        assert_eq!(
+            run(&vecs(&[
+                "exporter",
+                &format!("--snapshot-dir={fixtures_str}"),
+                "--once"
+            ])),
+            0
+        );
+
         let seq_after = REPLAY_DIR_SEQ.load(Ordering::Relaxed);
 
         for seq in seq_before..seq_after {

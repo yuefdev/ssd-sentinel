@@ -677,6 +677,7 @@ pub fn run_exporter(common: &CliCommon, args: &[String]) -> i32 {
         );
         print!("{}", snap.metrics_text);
         core.shutdown();
+        drop(core);
         drop(cleanup);
         return 0;
     }
@@ -688,6 +689,7 @@ pub fn run_exporter(common: &CliCommon, args: &[String]) -> i32 {
         Err(e) => {
             eprintln!("{e}");
             core.shutdown();
+            drop(core);
             drop(cleanup);
             return 1;
         }
@@ -704,6 +706,7 @@ pub fn run_exporter(common: &CliCommon, args: &[String]) -> i32 {
     }
     server.shutdown();
     core.shutdown();
+    drop(core);
     drop(cleanup);
     0
 }
@@ -829,9 +832,11 @@ mod tests {
     #[test]
     fn run_exporter_once_cli_and_invalid_flags_return_expected_exit_codes() {
         let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let tmp_data = tempfile::tempdir().unwrap();
         let once_args: Vec<String> = [
             "exporter",
             &format!("--snapshot-dir={}", fixtures.to_string_lossy()),
+            &format!("--data-dir={}", tmp_data.path().to_string_lossy()),
             "--once",
             "--interval",
             "15",
