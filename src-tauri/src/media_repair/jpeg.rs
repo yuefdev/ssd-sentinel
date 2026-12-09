@@ -392,3 +392,26 @@ pub(super) fn process_jpeg(
         ),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_jpeg_end_rejects_short_or_non_soi_buffers() {
+        assert_eq!(find_jpeg_end(&[]), None);
+        assert_eq!(find_jpeg_end(&[0xFF, 0xD8, 0xFF]), None);
+        assert_eq!(find_jpeg_end(b"NOTJPEG123456"), None);
+    }
+
+    #[test]
+    fn process_jpeg_handles_missing_scan_as_unrecoverable() {
+        let mut buf = vec![0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x43, 0x00];
+        buf.extend_from_slice(&[8u8; 64]);
+        buf.extend_from_slice(&[0xFF, 0xD9]);
+        let (out, rep) = process_jpeg(&buf, true);
+        assert!(out.is_none());
+        assert_eq!(rep.status, "unrecoverable");
+        assert!(!rep.openable);
+    }
+}

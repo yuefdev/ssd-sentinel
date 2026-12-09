@@ -285,3 +285,32 @@ pub(super) fn process_png(data: &[u8], build_output: bool) -> (Option<Vec<u8>>, 
         ),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_png_end_rejects_non_png_and_missing_idat() {
+        assert_eq!(find_png_end(&[]), None);
+        assert_eq!(find_png_end(b"not-a-png-header"), None);
+
+        let mut ihdr_only = Vec::new();
+        ihdr_only.extend_from_slice(&PNG_SIGNATURE);
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&16u32.to_be_bytes());
+        ihdr.extend_from_slice(&16u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        push_png_chunk(&mut ihdr_only, b"IHDR", &ihdr);
+        ihdr_only.extend_from_slice(&PNG_IEND_CHUNK);
+        assert_eq!(find_png_end(&ihdr_only), None);
+    }
+
+    #[test]
+    fn is_valid_zlib_header_checks_fcheck_mod31() {
+        assert!(is_valid_zlib_header(&[0x78, 0x9C]));
+        assert!(is_valid_zlib_header(&[0x78, 0x01]));
+        assert!(!is_valid_zlib_header(&[0x78, 0x9D]));
+        assert!(!is_valid_zlib_header(&[0x78]));
+    }
+}
