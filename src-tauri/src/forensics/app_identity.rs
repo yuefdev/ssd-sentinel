@@ -507,3 +507,21 @@ pub(super) fn clean_exe_from_command(raw: &str) -> Option<String> {
 pub(super) fn friendly_name_from_path(path: &str) -> String {
     clean_app_display_name("", path)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_identity_helpers_normalize_and_extract_install_dirs() {
+        assert_eq!(canonical_app_key("Discord (64-bit) v1.0.9001"), "discord");
+        assert_eq!(
+            extract_install_dir("C:\\Program Files\\Vendor\\AppName\\bin\\app.exe").as_deref(),
+            Some("C:\\Program Files\\Vendor\\AppName")
+        );
+        assert_eq!(
+            friendly_name_from_path("C:\\Tools\\MyApp\\myapp.exe"),
+            "MyApp"
+        );
+    }
+}

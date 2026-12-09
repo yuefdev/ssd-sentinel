@@ -178,3 +178,16 @@ pub fn parse_lnk_target_path(bytes: &[u8]) -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_artifact_parsers_handle_empty_and_invalid_inputs() {
+        assert!(parse_usn_records_v2(&[]).is_empty());
+        assert!(parse_usn_records_v2(&[0u8; 16]).is_empty());
+        assert!(parse_indx_slack(&[0u8; 64]).is_empty());
+        assert_eq!(parse_lnk_target_path(&[0u8; 32]), None);
+    }
+}
