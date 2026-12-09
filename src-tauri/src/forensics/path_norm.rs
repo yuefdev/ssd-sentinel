@@ -242,3 +242,45 @@ pub fn normalize_windows_path(
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn rot13_known_folder_and_env_expansion_handle_edge_cases() {
+        assert_eq!(
+            rot13_decode("P:\\Cebtenz Svyrf\\Ncc.rkr"),
+            "C:\\Program Files\\App.exe"
+        );
+        assert_eq!(
+            resolve_known_folder_guid("{6D809377-6AF0-444B-8957-A3773F02200E}\\Tool\\tool.exe"),
+            "%ProgramFiles%\\Tool\\tool.exe"
+        );
+        assert_eq!(
+            expand_windows_env_vars("%LOCALAPPDATA%\\Discord\\app.exe", "D:"),
+            "D:\\Users\\User\\AppData\\Local\\Discord\\app.exe"
+        );
+        assert_eq!(
+            extract_drive_letter("\\\\?\\d:\\Games\\app.exe"),
+            Some("D".to_owned())
+        );
+        assert_eq!(extract_drive_letter("/usr/bin/env"), None);
+    }
+
+    #[test]
+    fn normalize_windows_path_rejects_relative_and_normalizes_case() {
+        let vm = VolumeMap {
+            device_to_drive: vec![],
+            guid_to_drive: HashMap::new(),
+            serial_to_drive: HashMap::new(),
+            system_drive: "C:".to_owned(),
+        };
+        assert_eq!(normalize_windows_path("relative\\app.exe", &vm, None), None);
+        assert_eq!(
+            normalize_windows_path("\\??\\c:\\Program Files\\Foo\\\\bar.exe", &vm, None).as_deref(),
+            Some("C:\\Program Files\\Foo\\bar.exe")
+        );
+    }
+}
