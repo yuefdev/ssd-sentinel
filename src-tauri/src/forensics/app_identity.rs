@@ -514,14 +514,13 @@ mod tests {
 
     #[test]
     fn app_identity_helpers_normalize_and_extract_install_dirs() {
-        assert_eq!(canonical_app_key("Discord (64-bit) v1.0.9001"), "discord");
+        assert_eq!(canonical_app_key("Discord v1.0.9001 (64-bit)"), "discord");
+        assert_eq!(canonical_app_key("SpotifySetup.exe"), "spotify");
         assert_eq!(
-            extract_install_dir("C:\\Program Files\\Vendor\\AppName\\bin\\app.exe").as_deref(),
-            Some("C:\\Program Files\\Vendor\\AppName")
+            extract_install_dir("/opt/Vendor/AppName/bin/app").as_deref(),
+            Some("/opt/Vendor/AppName")
         );
-        assert_eq!(
-            friendly_name_from_path("C:\\Tools\\MyApp\\myapp.exe"),
-            "MyApp"
-        );
+        assert_eq!(extract_install_dir("/usr/bin/python3"), None);
+        assert_eq!(friendly_name_from_path("/opt/Tools/MyApp/app"), "MyApp");
     }
 }

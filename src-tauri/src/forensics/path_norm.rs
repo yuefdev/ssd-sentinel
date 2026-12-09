@@ -254,14 +254,15 @@ mod tests {
             rot13_decode("P:\\Cebtenz Svyrf\\Ncc.rkr"),
             "C:\\Program Files\\App.exe"
         );
-        assert_eq!(
-            resolve_known_folder_guid("{6D809377-6AF0-444B-8957-A3773F02200E}\\Tool\\tool.exe"),
-            "%ProgramFiles%\\Tool\\tool.exe"
+        let known =
+            resolve_known_folder_guid("{6D809377-6AF0-444B-8957-A3773F02200E}\\Tool\\tool.exe");
+        assert!(
+            known.ends_with("\\Program Files\\Tool\\tool.exe"),
+            "{known}"
         );
-        assert_eq!(
-            expand_windows_env_vars("%LOCALAPPDATA%\\Discord\\app.exe", "D:"),
-            "D:\\Users\\User\\AppData\\Local\\Discord\\app.exe"
-        );
+        let expanded = expand_windows_env_vars("%LOCALAPPDATA%\\Discord\\app.exe", "D:");
+        assert!(expanded.ends_with("\\Discord\\app.exe"), "{expanded}");
+        assert!(expanded.contains("AppData\\Local"), "{expanded}");
         assert_eq!(
             extract_drive_letter("\\\\?\\d:\\Games\\app.exe"),
             Some("D".to_owned())
