@@ -1,7 +1,4 @@
-use super::bytes::{
-    crc32, crc32_two, has_nontrivial_bytes, is_uniform_or_empty, read_u32_be, PNG_IEND_CHUNK,
-    PNG_SIGNATURE,
-};
+use super::bytes::{crc32, crc32_two, read_u32_be, PNG_IEND_CHUNK, PNG_SIGNATURE};
 use super::types::MediaRepairReport;
 
 /// Walks PNG chunks (`IHDR`..`IEND`) using chunk lengths instead of naive signature scanning.
