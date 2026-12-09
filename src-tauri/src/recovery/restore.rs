@@ -1,19 +1,17 @@
 use super::codecs::decode_hex;
 #[cfg(target_os = "linux")]
 use super::linux_rec;
-use super::names_vol::{
-    extension_of, same_source_volume, sanitize_dest_filename, unique_dest_path,
-};
+use super::names_vol::{same_source_volume, sanitize_dest_filename, unique_dest_path};
 use super::types::MAX_MEDIA_REPAIR_BYTES;
 #[cfg(windows)]
 use super::win;
-use crate::{jobs::cancelled, media_repair, platform};
+use crate::{media_repair, platform};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
