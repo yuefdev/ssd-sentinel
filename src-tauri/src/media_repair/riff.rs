@@ -454,3 +454,18 @@ pub(super) fn process_wav(data: &[u8], build_output: bool) -> (Option<Vec<u8>>, 
         ),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_riff_size_validates_form_and_clamps_to_buffer() {
+        assert_eq!(find_riff_size(&[]), None);
+        assert_eq!(find_riff_size(b"RIFF\x20\x00\x00\x00XXXX"), None);
+        let buf = b"RIFF\x10\x00\x00\x00WEBP1234567890123456";
+        assert_eq!(find_riff_size(buf), Some(24));
+        let truncated = b"RIFF\xFF\x00\x00\x00WAVE1234";
+        assert_eq!(find_riff_size(truncated), Some(truncated.len()));
+    }
+}

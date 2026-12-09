@@ -745,3 +745,34 @@ pub(super) fn process_mp4(data: &[u8], build_output: bool) -> (Option<Vec<u8>>, 
         ),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_mp4_size_rejects_short_and_non_ftyp_buffers() {
+        assert_eq!(find_mp4_size(&[]), None);
+        assert_eq!(find_mp4_size(&[0u8; 12]), None);
+        let mut fake = vec![0u8; 24];
+        fake[4..8].copy_from_slice(b"mdat");
+        assert_eq!(find_mp4_size(&fake), None);
+    }
+
+    #[test]
+    fn find_mp4_size_clamps_valid_box_chain() {
+        let mut ftyp = Vec::new();
+        ftyp.extend_from_slice(&20u32.to_be_bytes());
+        ftyp.extend_from_slice(b"ftypisom");
+        ftyp.extend_from_slice(&0x200u32.to_be_bytes());
+        ftyp.extend_from_slice(b"iso2");
+        let mut free = Vec::new();
+        free.extend_from_slice(&12u32.to_be_bytes());
+        free.extend_from_slice(b"free");
+        free.extend_from_slice(&[0u8; 4]);
+        let mut buf = [ftyp, free].concat();
+        let exact = buf.len();
+        buf.extend_from_slice(&[0xAAu8; 16]);
+        assert_eq!(find_mp4_size(&buf), Some(exact));
+    }
+}

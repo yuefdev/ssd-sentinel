@@ -307,3 +307,19 @@ pub(super) fn process_mkv(data: &[u8], build_output: bool) -> (Option<Vec<u8>>, 
         ),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_ebml_id_and_size_handle_bounds_and_unknown_vint() {
+        assert_eq!(read_ebml_id(&[], 0), None);
+        assert_eq!(
+            read_ebml_id(&[0x1A, 0x45, 0xDF, 0xA3], 0),
+            Some((0x1A45_DFA3, 4))
+        );
+        assert_eq!(read_ebml_size(&[0xFF], 0), Some((None, 1)));
+        assert_eq!(read_ebml_size(&[0x85], 0), Some((Some(5), 1)));
+    }
+}
