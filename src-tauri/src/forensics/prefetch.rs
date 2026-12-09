@@ -1,7 +1,5 @@
-use super::path_norm::normalize_windows_path;
 use super::time_utf16::{decode_utf16le, decode_utf16le_exact, filetime_to_rfc3339};
-use super::types::{ParsedPrefetch, VolumeMap};
-use std::path::Path;
+use super::types::ParsedPrefetch;
 
 /// Parses an uncompressed Windows Prefetch `SCCA` buffer (v23 / v26 / v30 / v31).
 pub fn parse_prefetch_scca(data: &[u8]) -> Option<ParsedPrefetch> {

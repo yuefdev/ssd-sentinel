@@ -16,7 +16,11 @@ pub struct MediaRepairReport {
 }
 
 impl MediaRepairReport {
-    pub(super) fn intact(width: Option<u32>, height: Option<u32>, note_tr: impl Into<String>) -> Self {
+    pub(super) fn intact(
+        width: Option<u32>,
+        height: Option<u32>,
+        note_tr: impl Into<String>,
+    ) -> Self {
         Self {
             status: "intact".to_owned(),
             openable: true,
@@ -27,7 +31,11 @@ impl MediaRepairReport {
         }
     }
 
-    pub(super) fn repaired(width: Option<u32>, height: Option<u32>, note_tr: impl Into<String>) -> Self {
+    pub(super) fn repaired(
+        width: Option<u32>,
+        height: Option<u32>,
+        note_tr: impl Into<String>,
+    ) -> Self {
         Self {
             status: "repaired".to_owned(),
             openable: true,
@@ -53,7 +61,11 @@ impl MediaRepairReport {
         }
     }
 
-    pub(super) fn unrecoverable(width: Option<u32>, height: Option<u32>, note_tr: impl Into<String>) -> Self {
+    pub(super) fn unrecoverable(
+        width: Option<u32>,
+        height: Option<u32>,
+        note_tr: impl Into<String>,
+    ) -> Self {
         Self {
             status: "unrecoverable".to_owned(),
             openable: false,
@@ -88,4 +100,3 @@ pub fn is_supported_media_ext(ext: &str) -> bool {
             | "wav"
     )
 }
-
