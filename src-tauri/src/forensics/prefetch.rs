@@ -109,3 +109,21 @@ pub fn parse_prefetch_filename_fallback(
         last_run_at: modified_at,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefetch_parsers_reject_invalid_magic_and_short_names() {
+        assert_eq!(parse_prefetch_scca(&[0u8; 32]), None);
+        assert_eq!(parse_prefetch_filename_fallback("NOTAPF.TXT", None), None);
+        assert_eq!(
+            parse_prefetch_filename_fallback("CMD.EXE-1234.pf", None),
+            None
+        );
+        let parsed = parse_prefetch_filename_fallback("RUSTC.EXE-A1B2C3D4.pf", None).unwrap();
+        assert_eq!(parsed.exe_name, "RUSTC.EXE");
+        assert_eq!(parsed.run_count, 1);
+    }
+}

@@ -106,3 +106,35 @@ pub fn parse_firewall_rule_value(
         .map(str::to_owned);
     Some((normalized, friendly))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn registry_parsers_reject_short_or_malformed_buffers() {
+        assert_eq!(parse_userassist_72(&[0u8; 16]), None);
+        let vm = VolumeMap {
+            device_to_drive: vec![],
+            guid_to_drive: HashMap::new(),
+            serial_to_drive: HashMap::new(),
+            system_drive: "C:".to_owned(),
+        };
+        assert!(parse_shimcache_10ts(&[0u8; 12]).is_empty());
+        assert_eq!(
+            parse_firewall_rule_value("v2.31|Action=Allow|Name=@{Pkg}", &vm),
+            None
+        );
+        assert_eq!(
+            parse_firewall_rule_value(
+                "v2.31|Action=Allow|App=C:\\Tools\\Server.exe|Name=My Server|",
+                &vm
+            ),
+            Some((
+                "C:\\Tools\\Server.exe".to_owned(),
+                Some("My Server".to_owned())
+            ))
+        );
+    }
+}
