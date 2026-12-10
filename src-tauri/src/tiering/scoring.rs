@@ -353,3 +353,40 @@ pub(super) fn compute_slc_health(is_ssd: bool, fill_percent: f64) -> (&'static s
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn score_rejects_zero_byte_and_ranks_cold_video_vs_hot_game() {
+        assert!(
+            score_tier_candidate(Path::new("D:\\Movies\\empty.mkv"), false, 0, 200, true).is_none()
+        );
+
+        let cold_iso =
+            score_tier_candidate(Path::new("D:\\ISOs\\linux.iso"), false, 4 * GIB, 180, true)
+                .expect("cold iso should score");
+        assert!(cold_iso.cold_score >= 90);
+        assert_eq!(cold_iso.recommended_direction, "to_hdd");
+        assert_eq!(cold_iso.category, "iso");
+
+        let hot_game =
+            score_tier_candidate(Path::new("E:\\Games\\CyberGame"), true, 15 * GIB, 0, false)
+                .expect("hot game should score");
+        assert!(hot_game.hot_score >= 90);
+        assert_eq!(hot_game.recommended_direction, "to_ssd");
+        assert_eq!(hot_game.category, "game");
+    }
+
+    #[test]
+    fn compute_slc_health_thresholds_match_ssd_and_hdd_limits() {
+        assert_eq!(compute_slc_health(true, 80.0).0, "high");
+        assert_eq!(compute_slc_health(true, 60.0).0, "moderate");
+        assert_eq!(compute_slc_health(true, 30.0).0, "low");
+
+        assert_eq!(compute_slc_health(false, 90.0).0, "high");
+        assert_eq!(compute_slc_health(false, 70.0).0, "moderate");
+        assert_eq!(compute_slc_health(false, 40.0).0, "low");
+    }
+}

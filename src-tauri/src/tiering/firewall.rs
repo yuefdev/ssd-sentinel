@@ -187,3 +187,44 @@ pub(crate) fn is_forbidden_in_test_sandbox(path: &Path, is_dir_hint: Option<bool
     }
     has_forbidden_components(path, is_dir_hint)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn firewall_blocks_unc_traversal_linux_sys_and_internal_staging() {
+        assert!(is_forbidden_path(Path::new("")));
+        assert!(is_forbidden_path(Path::new("\\\\server\\share\\file.bin")));
+        assert!(is_forbidden_path(Path::new(
+            "C:\\Games\\..\\Windows\\a.dll"
+        )));
+        assert!(is_forbidden_path(Path::new(
+            "D:\\foo.sentinel-moving\\x.mp4"
+        )));
+        assert!(is_forbidden_path(Path::new("/etc/passwd")));
+        assert!(is_forbidden_path(Path::new("/var/lib/pacman/local")));
+        assert!(is_forbidden_path(Path::new("/home")));
+        assert!(has_forbidden_components(
+            Path::new("/home/alice"),
+            Some(true)
+        ));
+        assert!(!is_forbidden_path(Path::new("/home/alice/Videos/clip.mkv")));
+        assert!(!has_forbidden_components(
+            Path::new("\\\\?\\D:\\Media\\movie.mkv"),
+            Some(false)
+        ));
+    }
+
+    #[test]
+    fn strip_verbatim_strips_windows_extended_prefix() {
+        assert_eq!(
+            strip_verbatim(Path::new("\\\\?\\C:\\Data\\a.txt")),
+            PathBuf::from("C:\\Data\\a.txt")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new("/tmp/test.bin")),
+            PathBuf::from("/tmp/test.bin")
+        );
+    }
+}
