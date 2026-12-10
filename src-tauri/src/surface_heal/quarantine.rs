@@ -38,3 +38,30 @@ pub fn release_quarantine_vault(root: &Path) -> Result<u64, String> {
     std::fs::remove_dir(&dir).map_err(|e| e.to_string())?;
     Ok(removed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn release_quarantine_vault_handles_missing_and_readonly_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            quarantine_dir(dir.path()),
+            dir.path().join(".ssd-sentinel-quarantine")
+        );
+        assert_eq!(release_quarantine_vault(dir.path()).unwrap(), 0);
+
+        let q = quarantine_dir(dir.path());
+        fs::create_dir_all(&q).unwrap();
+        let locked = q.join("bad_cluster.bin");
+        fs::write(&locked, b"bad").unwrap();
+        let mut perms = fs::metadata(&locked).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&locked, perms).unwrap();
+
+        assert_eq!(release_quarantine_vault(dir.path()).unwrap(), 1);
+        assert!(!q.exists());
+    }
+}

@@ -128,3 +128,40 @@ pub(super) fn load_latest_full_scan(core: &Core, disk_id: &str) -> Result<ScanMa
     }
     Err("Önce “Tam yüzey taraması” yapın. Onarım, taramanın bulduğu bozuk ve yavaş sektörleri nokta atışı hedefler.".into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zone_status_and_checkpoint_summary_handle_fallbacks_and_caps() {
+        assert_eq!(zone_status_str("fast"), "fast");
+        assert_eq!(zone_status_str("bad"), "bad");
+        assert_eq!(zone_status_str("unknown"), "normal");
+
+        let cap = json!({
+            "disk_id": "d1",
+            "letter": "C",
+            "next_zone": 100,
+            "total_zones": 100,
+            "done_bytes": 1000,
+            "disk_bytes": 1000,
+            "slow_chunks_total": 3,
+            "error_chunks": 1,
+            "targets": [{"id": 1}]
+        });
+        let s = checkpoint_summary(&cap);
+        assert_eq!(s["progress_percent"], 99);
+        assert_eq!(s["targets_count"], 1);
+        assert_eq!(s["slow_chunks"], 3);
+
+        let fallback = json!({
+            "next_zone": 25,
+            "total_zones": 50,
+            "done_bytes": 0,
+            "disk_bytes": 0
+        });
+        assert_eq!(checkpoint_summary(&fallback)["progress_percent"], 50);
+        assert_eq!(recover_if_needed(Path::new(".")).unwrap(), None);
+    }
+}
