@@ -493,3 +493,58 @@ pub(super) fn inspect_media_bytes(
     let note = (!rep.note_tr.is_empty()).then_some(rep.note_tr);
     (Some(rep.status), rep.openable, note, dims)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_carved_signature_rejects_tiny_slices_and_identifies_pdf_rar_zip() {
+        assert!(detect_carved_signature(b"%PDF-1.7").is_none());
+
+        let mut pdf = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n".to_vec();
+        pdf.resize(128, b' ');
+        let pdf_sig = detect_carved_signature(&pdf).expect("pdf should be carved");
+        assert_eq!(pdf_sig.ext, "pdf");
+        assert_eq!(pdf_sig.category, "document");
+
+        let mut zip = vec![0u8; 96];
+        zip[0..4].copy_from_slice(b"PK\x03\x04");
+        zip[26..28].copy_from_slice(&9u16.to_le_bytes());
+        zip[30..39].copy_from_slice(b"notes.txt");
+        let zip_sig = detect_carved_signature(&zip).expect("zip should be carved");
+        assert_eq!(zip_sig.ext, "zip");
+        assert_eq!(zip_sig.category, "archive");
+
+        let mut rar = vec![0u8; 96];
+        rar[0..6].copy_from_slice(b"Rar!\x1A\x07");
+        let rar_sig = detect_carved_signature(&rar).expect("rar should be carved");
+        assert_eq!(rar_sig.ext, "rar");
+    }
+
+    #[test]
+    fn classify_buffer_ai_detects_trim_zero_ff_and_header_mismatch_penalty() {
+        let (_cat, conf, trim, _msg) =
+            classify_buffer_ai(&[0xFF; 512], "jpg", "carved", true, true);
+        assert!(trim);
+        assert_eq!(conf, 0);
+
+        let good_png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0x42; 64]].concat();
+        let (_, conf_good, trim_good, _) =
+            classify_buffer_ai(&good_png, "png", "carved", true, false);
+        assert!(!trim_good);
+
+        let bad_png = [b"NOT_A_PNG".as_slice(), &[0x42; 64]].concat();
+        let (_, conf_bad, _, _) = classify_buffer_ai(&bad_png, "png", "carved", true, false);
+        assert!(conf_good > conf_bad);
+    }
+
+    #[test]
+    fn inspect_media_bytes_trusts_intact_large_recycle_bin_mp4() {
+        let mut mp4_head = vec![0u8; 64];
+        mp4_head[4..8].copy_from_slice(b"ftyp");
+        let (st, openable, _, _) = inspect_media_bytes("mp4", &mp4_head, 16 * 1024 * 1024, true);
+        assert!(openable);
+        assert_eq!(st.as_deref(), Some("intact"));
+    }
+}

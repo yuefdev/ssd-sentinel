@@ -431,4 +431,35 @@ mod tests {
             assert_eq!(file_kind("", path, "", category, true), expected, "{path}");
         }
     }
+
+    #[test]
+    fn file_kind_maps_archives_media_and_orders_screenshots_above_system() {
+        assert_eq!(
+            file_kind(
+                "clip.mp4",
+                "/home/u/Videos/clip.mp4",
+                "mp4",
+                "video_audio",
+                true
+            ),
+            FileKind::Media
+        );
+        assert_eq!(
+            file_kind("backup.zip", "/home/u/backup.zip", "zip", "archive", true),
+            FileKind::Archive
+        );
+        assert_eq!(
+            file_kind(
+                "kernel.dll",
+                "C:\\Windows\\System32\\kernel.dll",
+                "dll",
+                "system_lib",
+                true
+            ),
+            FileKind::System
+        );
+        assert!(FileKind::Screenshot > FileKind::Project);
+        assert!(FileKind::Project > FileKind::Photo);
+        assert!(FileKind::Document > FileKind::Archive);
+    }
 }
