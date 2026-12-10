@@ -18,6 +18,12 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod firewall;
+
+pub(crate) use firewall::is_forbidden_in_test_sandbox;
+pub use firewall::is_forbidden_path;
+use firewall::{has_forbidden_components, is_existing_reparse, strip_verbatim};
+
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * 1024 * 1024;
 const SSD_COMPANION_MIN_FREE_BYTES: u64 = 20 * GIB;
@@ -34,34 +40,6 @@ const ANALYZE_TOP_CANDIDATES: usize = 25;
 #[cfg(any(windows, target_os = "linux"))]
 const ANALYZE_EXTENT_SAMPLE_LIMIT: usize = 400;
 const ARCHIVE_ROOT_NAME: &str = "SSD-Sentinel-Arsiv";
-
-const FORBIDDEN_COMPONENTS: &[&str] = &[
-    "windows",
-    "program files",
-    "program files (x86)",
-    "programdata",
-    "appdata",
-    "$recycle.bin",
-    "system volume information",
-    "recovery",
-    "perflogs",
-    "msocache",
-    "config.msi",
-    "ssd-sentinel-arsiv",
-    ".ssd-sentinel-quarantine",
-    "$windows.~bt",
-    "$windows.~ws",
-    "$sysreset",
-    "pagefile.sys",
-    "hiberfil.sys",
-    "swapfile.sys",
-    "dumpstack.log",
-    "dumpstack.log.tmp",
-    "bootmgr",
-    "bootnxt",
-    "ntuser.dat",
-    "usrclass.dat",
-];
 
 const USER_SUBLOCATIONS: &[&str] = &[
     "Downloads",
@@ -95,166 +73,6 @@ pub struct TierScore {
 
 pub fn is_ssd_disk(disk: &Disk) -> bool {
     disk.kind != "HDD" && disk.kind.to_ascii_uppercase().contains("SSD")
-}
-
-/// Returns `true` only when `path` exists on disk and is a reparse point / symlink.
-/// Unlike `platform::reparse`, nonexistent synthetic paths return `false` so pure
-/// scoring functions can evaluate paths without requiring them on disk.
-fn is_existing_reparse(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
-}
-
-fn has_forbidden_components(path: &Path, is_dir_hint: Option<bool>) -> bool {
-    let raw = path.to_string_lossy();
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let no_verbatim = trimmed.strip_prefix("\\\\?\\").unwrap_or(trimmed);
-    if no_verbatim.starts_with("\\\\") {
-        return true;
-    }
-    let body = if no_verbatim.len() >= 2
-        && no_verbatim.as_bytes()[0].is_ascii_alphabetic()
-        && no_verbatim.as_bytes()[1] == b':'
-    {
-        &no_verbatim[2..]
-    } else {
-        no_verbatim
-    };
-    let mut normals: Vec<String> = Vec::new();
-    for seg in body.split(['/', '\\']) {
-        if seg.is_empty() || seg == "." {
-            continue;
-        }
-        let lower = seg.to_ascii_lowercase();
-        if lower == ".."
-            || FORBIDDEN_COMPONENTS.contains(&lower.as_str())
-            || lower.starts_with("ssd-sentinel-")
-            || lower.ends_with(".sentinel-moving")
-        {
-            return true;
-        }
-        normals.push(lower);
-    }
-    if normals.is_empty() {
-        return true;
-    }
-    if matches!(normals[0].as_str(), "boot" | "efi" | "drivers") {
-        return true;
-    }
-    if normals.len() == 1 && normals[0] == "users" {
-        return true;
-    }
-    if is_dir_hint == Some(true) && normals.len() == 2 && normals[0] == "users" {
-        return true;
-    }
-    if raw.starts_with('/') {
-        let root_top = normals[0].as_str();
-        if matches!(
-            root_top,
-            "bin"
-                | "sbin"
-                | "usr"
-                | "lib"
-                | "lib64"
-                | "lib32"
-                | "libx32"
-                | "etc"
-                | "boot"
-                | "dev"
-                | "proc"
-                | "sys"
-                | "run"
-                | "root"
-                | "snap"
-                | "nix"
-                | "ostree"
-                | "srv"
-                | "lost+found"
-        ) {
-            return true;
-        }
-        if root_top == "var"
-            && (normals.len() == 1
-                || (normals.len() >= 2 && matches!(normals[1].as_str(), "run" | "lock"))
-                || (normals.len() >= 3
-                    && normals[1] == "lib"
-                    && matches!(normals[2].as_str(), "dpkg" | "pacman" | "rpm" | "systemd")))
-        {
-            return true;
-        }
-        if normals.len() == 1 && matches!(root_top, "home" | "mnt" | "media" | "tmp" | "opt") {
-            return true;
-        }
-        if is_dir_hint == Some(true) && normals.len() == 2 && root_top == "home" {
-            return true;
-        }
-    }
-    false
-}
-
-/// Strictly rejects forbidden Windows system/OS/dangerous paths, traversal (`..`),
-/// bare drive roots, and existing reparse points / symlinks.
-pub fn is_forbidden_path(path: &Path) -> bool {
-    has_forbidden_components(path, None) || is_existing_reparse(path)
-}
-
-fn strip_verbatim(p: &Path) -> PathBuf {
-    let s = p.to_string_lossy();
-    if let Some(rest) = s.strip_prefix("\\\\?\\") {
-        PathBuf::from(rest)
-    } else {
-        p.to_path_buf()
-    }
-}
-
-pub(crate) fn is_forbidden_in_test_sandbox(path: &Path, is_dir_hint: Option<bool>) -> bool {
-    if path.components().any(|c| matches!(c, Component::ParentDir)) || is_existing_reparse(path) {
-        return true;
-    }
-    let temp_raw = strip_verbatim(&std::env::temp_dir());
-    let temp_canon = std::env::temp_dir()
-        .canonicalize()
-        .map(|p| strip_verbatim(&p))
-        .unwrap_or_else(|_| temp_raw.clone());
-    let norm = strip_verbatim(path);
-    let canon = path
-        .canonicalize()
-        .map(|p| strip_verbatim(&p))
-        .unwrap_or_else(|_| norm.clone());
-
-    for candidate_temp in [&temp_canon, &temp_raw] {
-        for candidate_path in [&canon, &norm] {
-            if let Ok(rel) = candidate_path.strip_prefix(candidate_temp) {
-                // Skip the single random `.tmpXXXX` directory created by `tempfile::tempdir()`
-                // if present, and strictly validate all components beneath it.
-                let mut comps = rel.components();
-                if let Some(first) = comps.next() {
-                    let first_str = first.as_os_str().to_string_lossy().to_ascii_lowercase();
-                    if first_str.starts_with(".tmp") || first_str.starts_with("tmp") {
-                        let sub: PathBuf = comps.collect();
-                        if !sub.as_os_str().is_empty() {
-                            return has_forbidden_components(&sub, is_dir_hint);
-                        }
-                    }
-                }
-                return has_forbidden_components(rel, is_dir_hint);
-            }
-        }
-    }
-    has_forbidden_components(path, is_dir_hint)
 }
 
 fn classify_category(path: &Path, is_dir: bool) -> &'static str {
