@@ -228,3 +228,51 @@ pub fn category_for_extension(ext: &str, bytes: &[u8]) -> &'static str {
     let pe = analyze_pe_binary(bytes);
     category_for_file(ext, "", bytes, pe.as_ref()).0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noise_filter_distinguishes_temp_cache_from_project_lockfiles_and_recycle_bin() {
+        assert!(is_junk_noise_path("C:\\Temp\\scratch.tmp", "tmp"));
+        assert!(is_junk_noise_path("C:\\Users\\a\\Code Cache\\x.bin", "bin"));
+        assert!(!is_junk_noise_path("C:\\Repo\\Cargo.lock", "lock"));
+        assert!(!is_junk_noise_path(
+            "D:\\$Recycle.Bin\\S-1-5-21\\Windows\\Temp\\file.exe",
+            "exe"
+        ));
+    }
+
+    #[test]
+    fn detects_env_sensitive_and_dev_project_files() {
+        assert!(is_env_filename(".env"));
+        assert!(is_env_filename("/srv/app/.env.production"));
+        assert!(!is_env_filename("env.txt"));
+
+        assert!(is_sensitive_dev_file("secrets.yaml"));
+        assert!(is_sensitive_dev_file("/home/user/keys/deploy.pem"));
+        assert!(is_sensitive_dev_file("C:\\keys\\id.key"));
+        assert!(!is_sensitive_dev_file("README.md"));
+
+        assert!(is_dev_project_file("Dockerfile", ""));
+        assert!(is_dev_project_file("/app/src/main.rs", "rs"));
+        assert_eq!(
+            category_for_file("", "/repo/.env.local", &[], None).0,
+            "database_code"
+        );
+    }
+
+    #[test]
+    fn category_for_extension_falls_back_to_magic_headers() {
+        assert_eq!(category_for_extension("bin", b"%PDF-1.7\n"), "document");
+        assert_eq!(
+            category_for_extension("", b"SQLite format 3\0extra"),
+            "database_code"
+        );
+        let mut elf = vec![0u8; 24];
+        elf[0..4].copy_from_slice(b"\x7FELF");
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes());
+        assert_eq!(category_for_extension("", &elf), "exe_setup");
+    }
+}

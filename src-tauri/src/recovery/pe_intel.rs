@@ -243,3 +243,46 @@ pub(super) fn pe_subtype_label(pe: &PeIntelligence) -> String {
         _ => format!("{arch} Masaüstü Uygulaması"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shannon_entropy_handles_empty_uniform_and_full_distribution() {
+        assert_eq!(shannon_entropy(&[]), 0.0);
+        assert_eq!(shannon_entropy(&[0xAA; 256]), 0.0);
+        let full: Vec<u8> = (0u8..=255).collect();
+        let ent = shannon_entropy(&full);
+        assert!((ent - 8.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn analyze_pe_binary_rejects_short_or_corrupt_headers() {
+        assert!(analyze_pe_binary(&[]).is_none());
+        assert!(analyze_pe_binary(b"MZ_short").is_none());
+        let mut bad_lfanew = vec![0u8; 128];
+        bad_lfanew[0..2].copy_from_slice(b"MZ");
+        bad_lfanew[0x3C..0x40].copy_from_slice(&0xFFFFu32.to_le_bytes());
+        assert!(analyze_pe_binary(&bad_lfanew).is_none());
+    }
+
+    #[test]
+    fn extract_pe_metadata_detects_installer_signatures_and_subtypes() {
+        let mut info = PeIntelligence {
+            is_64bit: true,
+            is_dll: false,
+            subsystem: 2,
+            estimated_size: 4096,
+            rsrc_offset: None,
+            installer_kind: None,
+            product_name: None,
+            original_filename: None,
+            file_description: None,
+            company_name: None,
+        };
+        extract_pe_metadata(b"...Nullsoft Install System...", &mut info);
+        assert_eq!(info.installer_kind.as_deref(), Some("NSIS Kurulum Paketi"));
+        assert_eq!(pe_subtype_label(&info), "64-bit NSIS Kurulum Paketi");
+    }
+}
