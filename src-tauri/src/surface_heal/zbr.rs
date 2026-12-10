@@ -72,3 +72,36 @@ pub fn pin_verify_limit_ms(slow_ms_per_mib: f64, len_bytes: usize) -> f64 {
         base * (len / ONE_MIB)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_zbr_profile_detects_tail_degradation_tiers_and_empty_input() {
+        let empty = compute_zbr_profile(&[]);
+        assert!(empty["outer_mb_s"].is_null());
+        assert_eq!(empty["tail_degraded"], false);
+        assert!(empty["suggested_tail_guard_pct"].is_null());
+
+        let mut zones: Vec<ZbrZonePoint> = (0..100)
+            .map(|i| ZbrZonePoint {
+                index: i,
+                mb_s: Some(if i < 20 { 200.0 } else { 100.0 }),
+                status: if i >= 92 { "bad" } else { "normal" },
+            })
+            .collect();
+        let high_bad = compute_zbr_profile(&zones);
+        assert_eq!(high_bad["tail_degraded"], true);
+        assert_eq!(high_bad["tail_bad_count"], 8);
+        assert_eq!(high_bad["suggested_tail_guard_pct"], 15);
+        assert!((high_bad["drop_percent"].as_f64().unwrap() - 50.0).abs() < 1e-6);
+
+        for z in &mut zones[90..96] {
+            z.status = "normal";
+        }
+        let mild_bad = compute_zbr_profile(&zones);
+        assert_eq!(mild_bad["tail_bad_count"], 4);
+        assert_eq!(mild_bad["suggested_tail_guard_pct"], 10);
+    }
+}

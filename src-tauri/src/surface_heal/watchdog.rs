@@ -141,3 +141,53 @@ pub(super) fn check_thermal_and_cascade(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fmt_eta_and_lang_cover_subminute_minutes_and_hours() {
+        assert_eq!(fmt_eta(f64::NAN), "<1 dk");
+        assert_eq!(fmt_eta(42.0), "<1 dk");
+        assert_eq!(fmt_eta(240.0), "~4 dk");
+        assert_eq!(fmt_eta(7500.0), "~2 sa 05 dk");
+
+        assert_eq!(fmt_eta_lang(f64::INFINITY, true), "<1 min");
+        assert_eq!(fmt_eta_lang(240.0, true), "~4 min");
+        assert_eq!(fmt_eta_lang(7500.0, true), "~2 h 05 min");
+        assert_eq!(fmt_eta_lang(240.0, false), "~4 dk");
+    }
+
+    #[test]
+    fn evaluate_watchdog_prioritizes_cascade_over_cooldown() {
+        let base = SmartSnapshot {
+            temperature_c: Some(40.0),
+            reallocated_5: 10,
+            ..Default::default()
+        };
+        let warm = SmartSnapshot {
+            temperature_c: Some(THERMAL_THROTTLE_C),
+            reallocated_5: 12,
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_watchdog(&base, &warm),
+            WatchdogDecision::CoolDown {
+                temp_c: THERMAL_THROTTLE_C
+            }
+        );
+
+        let cascade = SmartSnapshot {
+            temperature_c: Some(THERMAL_THROTTLE_C),
+            reallocated_5: 10 + CASCADE_REALLOCATED_DELTA,
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_watchdog(&base, &cascade),
+            WatchdogDecision::AbortCascade {
+                delta_reallocated: CASCADE_REALLOCATED_DELTA
+            }
+        );
+    }
+}
