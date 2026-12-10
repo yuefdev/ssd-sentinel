@@ -266,3 +266,55 @@ pub fn reconstruct_mft_path(
         format!("{letter}:\\...\\{joined}\\{file_name}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_multi_run_sparse_and_negative_delta_runs() {
+        // Header 0x21: 1-byte len (10), 2-byte offset (0x0100 = 256)
+        // Header 0x01: sparse run (len=4, off_sz=0) -> skipped
+        // Header 0x11: 1-byte len (5), 1-byte signed offset (-56 = 0xC8 -> cur_lcn = 200)
+        // Terminator 0x00
+        let raw = [0x21, 10, 0x00, 0x01, 0x01, 4, 0x11, 5, 0xC8, 0x00];
+        let runs = decode_ntfs_data_runs(&raw);
+        assert_eq!(runs, vec![(256, 10), (200, 5)]);
+    }
+
+    #[test]
+    fn decode_data_runs_handles_truncated_and_invalid_lengths() {
+        assert!(decode_ntfs_data_runs(&[0x00]).is_empty());
+        // len_sz=0 with header=0x10 is invalid and stops parsing
+        assert!(decode_ntfs_data_runs(&[0x10, 0x05]).is_empty());
+        // len_sz=2 exceeds remaining bytes
+        assert!(decode_ntfs_data_runs(&[0x12, 0x01]).is_empty());
+    }
+
+    #[test]
+    fn reconstruct_mft_path_handles_root_cycles_and_orphans() {
+        let mut dirs = HashMap::new();
+        dirs.insert(10u64, (5u64, "Users".to_string()));
+        dirs.insert(11u64, (10u64, "Docs".to_string()));
+        dirs.insert(20u64, (21u64, "LoopA".to_string()));
+        dirs.insert(21u64, (20u64, "LoopB".to_string()));
+
+        assert_eq!(
+            reconstruct_mft_path("C", 5, "root.txt", &dirs),
+            r"C:\root.txt"
+        );
+        assert_eq!(
+            reconstruct_mft_path("D", 11, "note.md", &dirs),
+            r"D:\Users\Docs\note.md"
+        );
+        let orphan = reconstruct_mft_path("E", 20, "lost.bin", &dirs);
+        assert_eq!(orphan, r"E:\...\LoopB\LoopA\lost.bin");
+    }
+
+    #[test]
+    fn parse_mft_record_rejects_invalid_signature() {
+        let junk = vec![0u8; 1024];
+        assert!(parse_mft_record(&junk, 42, 4096).is_none());
+        assert!(parse_mft_record(b"FILE", 42, 4096).is_none());
+    }
+}
