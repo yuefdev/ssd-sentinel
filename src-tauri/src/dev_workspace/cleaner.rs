@@ -1,7 +1,8 @@
+use super::rules::CACHE_RULES;
 use super::types::{CleanKind, MAX_CLEAN_DEPTH};
 use super::{
     dir_has_protected_marker, file_name_lower, fmt_gib, meta_is_reparse, path_is_reparse,
-    probe_project, rule_for, rule_satisfied, CACHE_RULES,
+    probe_project, rule_for, rule_satisfied,
 };
 use crate::{cow_fs, process, tiering};
 use serde_json::{json, Value};

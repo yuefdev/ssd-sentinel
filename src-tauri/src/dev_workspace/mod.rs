@@ -19,7 +19,7 @@ mod wsl;
 pub use cleaner::{
     clean_dev_artifact_checked, clean_dev_artifact_path, validate_cleanable_dev_path,
 };
-pub(super) use rules::*;
+use rules::*;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 #[cfg(test)]
@@ -45,7 +45,7 @@ pub use wsl::{validate_wsl_vhdx_path, validate_wsl_vhdx_path_with_roots, wsl_vhd
 // Small helpers
 // ---------------------------------------------------------------------------------------------
 
-pub(super) fn sha16(text: &str) -> String {
+fn sha16(text: &str) -> String {
     let full = format!("{:x}", Sha256::digest(text.as_bytes()));
     full[..16].to_owned()
 }
@@ -64,7 +64,7 @@ pub fn clean_token(disk_id: &str, path: &str) -> String {
     format!("dev_clean:{disk_id}:{}", sha16(&path_key(path)))
 }
 
-pub(super) fn meta_is_reparse(meta: &std::fs::Metadata) -> bool {
+fn meta_is_reparse(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -76,7 +76,7 @@ pub(super) fn meta_is_reparse(meta: &std::fs::Metadata) -> bool {
     }
 }
 
-pub(super) fn path_is_reparse(path: &Path) -> bool {
+fn path_is_reparse(path: &Path) -> bool {
     std::fs::symlink_metadata(path)
         .map(|m| meta_is_reparse(&m))
         .unwrap_or(false)
@@ -89,11 +89,11 @@ fn days_since(time: SystemTime) -> u64 {
         .unwrap_or(0)
 }
 
-pub(super) fn rfc3339(time: SystemTime) -> String {
+fn rfc3339(time: SystemTime) -> String {
     DateTime::<Utc>::from(time).to_rfc3339()
 }
 
-pub(super) fn fmt_gib(bytes: u64, tr: bool) -> String {
+fn fmt_gib(bytes: u64, tr: bool) -> String {
     let text = format!("{:.1} GiB", bytes as f64 / GIB as f64);
     if tr {
         text.replace('.', ",")
@@ -102,7 +102,7 @@ pub(super) fn fmt_gib(bytes: u64, tr: bool) -> String {
     }
 }
 
-pub(super) fn file_name_lower(path: &Path) -> String {
+fn file_name_lower(path: &Path) -> String {
     path.file_name()
         .map(|s| s.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default()
@@ -245,12 +245,12 @@ fn modified_of(path: &Path) -> Option<SystemTime> {
 // Project discovery
 // ---------------------------------------------------------------------------------------------
 
-pub(super) struct ProjectProbe {
-    pub(super) manifests: HashSet<String>,
+struct ProjectProbe {
+    manifests: HashSet<String>,
     has_git: bool,
 }
 
-pub(super) fn probe_project(dir: &Path) -> Option<ProjectProbe> {
+fn probe_project(dir: &Path) -> Option<ProjectProbe> {
     let read = std::fs::read_dir(dir).ok()?;
     let mut manifests = HashSet::new();
     let mut has_git = false;
@@ -282,15 +282,15 @@ fn detect_stack(probe: &ProjectProbe) -> &'static str {
     "Git Repo"
 }
 
-pub(super) fn rule_for(name_lower: &str) -> Option<&'static ArtifactRule> {
+fn rule_for(name_lower: &str) -> Option<&'static ArtifactRule> {
     ARTIFACT_RULES.iter().find(|r| r.name == name_lower)
 }
 
-pub(super) fn rule_satisfied(rule: &ArtifactRule, manifests: &HashSet<String>) -> bool {
+fn rule_satisfied(rule: &ArtifactRule, manifests: &HashSet<String>) -> bool {
     rule.needs.iter().any(|n| manifests.contains(*n))
 }
 
-pub(super) fn dir_has_protected_marker(dir: &Path) -> bool {
+fn dir_has_protected_marker(dir: &Path) -> bool {
     [".git", ".env", ".env.local"]
         .iter()
         .any(|m| dir.join(m).exists())
