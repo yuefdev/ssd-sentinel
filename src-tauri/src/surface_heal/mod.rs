@@ -8,14 +8,16 @@ use crate::{
     surface_triage::{self, Target, TargetKind},
 };
 mod checkpoint;
+mod quarantine;
 mod watchdog;
 mod zbr;
 
+#[cfg(target_os = "linux")]
+use checkpoint::load_latest_full_scan;
 #[cfg(any(windows, target_os = "linux", test))]
 use checkpoint::zone_status_str;
 pub use checkpoint::{checkpoint_summary, recover_if_needed, SavedZonePoint, SurfaceCheckpoint};
-#[cfg(target_os = "linux")]
-use checkpoint::{load_latest_full_scan, ScanMap};
+pub use quarantine::{quarantine_dir, release_quarantine_vault};
 use serde_json::{json, Value};
 #[cfg(windows)]
 use std::sync::atomic::Ordering;
@@ -27,42 +29,6 @@ use std::{
 use watchdog::{check_thermal_and_cascade, poll_smart_snapshot, SLOW_LBA_MS};
 pub use watchdog::{evaluate_watchdog, fmt_eta, fmt_eta_lang, SmartSnapshot, WatchdogDecision};
 pub use zbr::{compute_zbr_profile, pin_verify_limit_ms, ZbrZonePoint};
-
-const QUARANTINE_DIR_NAME: &str = ".ssd-sentinel-quarantine";
-
-pub fn quarantine_dir(root: &Path) -> PathBuf {
-    root.join(QUARANTINE_DIR_NAME)
-}
-
-pub fn release_quarantine_vault(root: &Path) -> Result<u64, String> {
-    let dir = quarantine_dir(root);
-    if !dir.exists() {
-        return Ok(0);
-    }
-    if platform::reparse(&dir) {
-        return Err("Karantina klasörü reparse point olduğundan işlem reddedildi.".into());
-    }
-    let mut removed = 0u64;
-    #[cfg(windows)]
-    win::clear_readonly_and_attributes(&dir);
-    for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let p = entry.path();
-        if p.is_file() {
-            #[cfg(windows)]
-            win::clear_readonly_and_attributes(&p);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644));
-            }
-            std::fs::remove_file(&p).map_err(|e| e.to_string())?;
-            removed += 1;
-        }
-    }
-    std::fs::remove_dir(&dir).map_err(|e| e.to_string())?;
-    Ok(removed)
-}
 
 pub(crate) fn run(
     core: &Core,
