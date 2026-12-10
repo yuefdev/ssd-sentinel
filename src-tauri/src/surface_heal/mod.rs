@@ -3,10 +3,12 @@ use crate::surface_triage::Action;
 use crate::{
     core::{lock, Core, JobRequest},
     jobs::{add_block, cancelled, classify, phase_bi, OwnedArea, BLOCKS},
-    model::{normalise, Disk},
+    model::Disk,
     platform, process,
     surface_triage::{self, Target, TargetKind},
 };
+mod watchdog;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 #[cfg(windows)]
@@ -15,89 +17,11 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+#[cfg(any(windows, target_os = "linux"))]
+use watchdog::{check_thermal_and_cascade, poll_smart_snapshot, SLOW_LBA_MS};
+pub use watchdog::{evaluate_watchdog, fmt_eta, fmt_eta_lang, SmartSnapshot, WatchdogDecision};
 
-const THERMAL_THROTTLE_C: f64 = 53.0;
-const CASCADE_REALLOCATED_DELTA: u64 = 8;
-const SLOW_LBA_MS: f64 = 80.0;
 const QUARANTINE_DIR_NAME: &str = ".ssd-sentinel-quarantine";
-
-/// Human Turkish duration for live ETA / elapsed text ("~2 sa 05 dk", "~4 dk", "<1 dk").
-pub fn fmt_eta(secs: f64) -> String {
-    if !secs.is_finite() || secs < 60.0 {
-        return "<1 dk".into();
-    }
-    let mins = (secs / 60.0).round() as u64;
-    if mins < 60 {
-        format!("~{mins} dk")
-    } else {
-        format!("~{} sa {:02} dk", mins / 60, mins % 60)
-    }
-}
-
-/// English twin of [`fmt_eta`] ("<1 min", "~4 min", "~2 h 05 min").
-pub fn fmt_eta_lang(secs: f64, en: bool) -> String {
-    if !en {
-        return fmt_eta(secs);
-    }
-    if !secs.is_finite() || secs < 60.0 {
-        return "<1 min".into();
-    }
-    let mins = (secs / 60.0).round() as u64;
-    if mins < 60 {
-        format!("~{mins} min")
-    } else {
-        format!("~{} h {:02} min", mins / 60, mins % 60)
-    }
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-pub struct SmartSnapshot {
-    pub health_percent: Option<u32>,
-    pub temperature_c: Option<f64>,
-    pub reallocated_5: u64,
-    pub pending_197: u64,
-    pub uncorrectable_198: u64,
-}
-
-impl SmartSnapshot {
-    pub fn from_disk(disk: &Disk) -> Self {
-        let attr_u64 = |id: &str| -> u64 {
-            disk.smart
-                .iter()
-                .find(|r| r.id == id)
-                .and_then(|r| r.raw.parse::<u128>().ok())
-                .map(|v| (v & 0xffff) as u64)
-                .unwrap_or(0)
-        };
-        Self {
-            health_percent: disk.health.percent,
-            temperature_c: disk.metrics["temperature_c"].as_f64(),
-            reallocated_5: attr_u64("5"),
-            pending_197: attr_u64("197"),
-            uncorrectable_198: attr_u64("198"),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum WatchdogDecision {
-    Continue,
-    CoolDown { temp_c: f64 },
-    AbortCascade { delta_reallocated: u64 },
-}
-
-pub fn evaluate_watchdog(baseline: &SmartSnapshot, current: &SmartSnapshot) -> WatchdogDecision {
-    let delta_reallocated = current.reallocated_5.saturating_sub(baseline.reallocated_5);
-    if delta_reallocated >= CASCADE_REALLOCATED_DELTA {
-        return WatchdogDecision::AbortCascade { delta_reallocated };
-    }
-    if let Some(temp_c) = current.temperature_c {
-        if temp_c >= THERMAL_THROTTLE_C {
-            return WatchdogDecision::CoolDown { temp_c };
-        }
-    }
-    WatchdogDecision::Continue
-}
 
 #[derive(Clone, Debug)]
 pub struct ZbrZonePoint {
@@ -298,55 +222,6 @@ pub fn release_quarantine_vault(root: &Path) -> Result<u64, String> {
     }
     std::fs::remove_dir(&dir).map_err(|e| e.to_string())?;
     Ok(removed)
-}
-
-fn poll_smart_snapshot(core: &Core, disk: &Disk) -> Result<SmartSnapshot, String> {
-    let val = core.read_disk_smart(disk, &core.job_cancel, &["-i", "-H", "-A"])?;
-    Ok(SmartSnapshot::from_disk(&normalise(&val)))
-}
-
-/// SMART + heat watchdog. `expected_remaps` is how many reallocations the current job is
-/// *supposed* to cause (pinpoint repair deliberately remaps pending sectors), so only
-/// growth beyond that counts as a cascading failure.
-fn check_thermal_and_cascade(
-    core: &Core,
-    disk: &Disk,
-    baseline: &SmartSnapshot,
-    expected_remaps: u64,
-    thermal_pauses: &mut u64,
-) -> Result<(), String> {
-    let Ok(current) = poll_smart_snapshot(core, disk) else {
-        return Ok(());
-    };
-    let mut base = baseline.clone();
-    base.reallocated_5 = base.reallocated_5.saturating_add(expected_remaps);
-    match evaluate_watchdog(&base, &current) {
-        WatchdogDecision::Continue => Ok(()),
-        WatchdogDecision::AbortCascade { delta_reallocated } => Err(if core.is_en() {
-            format!(
-                "Smart SMART protection triggered: the reallocated sector count grew (+{delta_reallocated}); the scan was stopped to keep your data safe."
-            )
-        } else {
-            format!(
-                "Akıllı SMART koruması tetiklendi: yeniden eşlenen sektör sayısı (+{delta_reallocated}) arttı; veri güvenliği için tarama durduruldu."
-            )
-        }),
-        WatchdogDecision::CoolDown { temp_c } => {
-            *thermal_pauses += 1;
-            phase_bi(
-                core,
-                &format!("Termal koruma · disk sıcaklığı {temp_c:.0} °C · soğuma bekleniyor"),
-                &format!(
-                    "Thermal protection · drive temperature {temp_c:.0} °C · waiting to cool down"
-                ),
-            );
-            for _ in 0..250 {
-                cancelled(core)?;
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Ok(())
-        }
-    }
 }
 
 pub(crate) fn run(
