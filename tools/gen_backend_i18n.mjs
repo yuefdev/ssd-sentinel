@@ -29,7 +29,7 @@ const unescapeRust = (s) => s.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
 /** Rust source without its `#[cfg(test)]` tail, with LF line endings. */
 export function productionSource(file) {
   let src = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
-  const cut = src.search(/#\[cfg\(test\)\]/);
+  const cut = src.search(/#\[cfg\(test\)\]\s*(?:pub\s+)?mod\s+tests\b/);
   if (cut > 0) src = src.slice(0, cut);
   return src;
 }
