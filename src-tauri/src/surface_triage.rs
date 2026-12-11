@@ -458,4 +458,28 @@ mod tests {
             slow_threshold_ms(&base, true)
         );
     }
+
+    #[test]
+    fn diagnose_covers_attention_failing_tail_penalty_and_target_labels() {
+        assert_eq!(TargetKind::SlowArea.label_for(true), "Slow region");
+        assert_eq!(TargetKind::WeakSector.label_for(true), "Weak sector");
+        assert_eq!(TargetKind::Unreadable.label_for(true), "Unreadable sector");
+        assert_eq!(TargetKind::WeakSector.label(), "Zayıf sektör");
+
+        let attention = diagnose(&[], true, 4, true);
+        assert_eq!(attention["verdict"], "attention");
+        assert_eq!(attention["score"], 85); // 100 - 10 (pending) - 5 (tail_degraded)
+        assert!(attention["recommended_mode"].is_null());
+
+        let many_bad: Vec<_> = (0..505)
+            .map(|i| t(i * 100 * MIB, TargetKind::Unreadable))
+            .collect();
+        let failing = diagnose(&many_bad, true, 0, false);
+        assert_eq!(failing["verdict"], "failing");
+        assert_eq!(failing["recommended_mode"], "bad_zone_isolate");
+
+        // SlowArea alone never creates an HDD dead zone.
+        let slow_cluster: Vec<_> = (0..5).map(|i| t(i * MIB, TargetKind::SlowArea)).collect();
+        assert!(dead_zones(&slow_cluster).is_empty());
+    }
 }
