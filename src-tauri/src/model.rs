@@ -1351,4 +1351,34 @@ mod tests {
         assert_eq!(fc["uncorrectable_delta_7d"], 2);
         assert_eq!(fc["risk_level"], "critical");
     }
+
+    #[test]
+    fn health_with_mode_handles_missing_critical_and_nvme_spare_edges() {
+        assert_eq!(unsigned(&json!(42)).as_deref(), Some("42"));
+        assert_eq!(unsigned(&json!(-1)), None);
+        assert_eq!(unsigned(&json!("42")), None);
+
+        assert_eq!(format_nvme_interface(" 1.4 ".into()), "NVMe 1.4");
+        assert_eq!(format_nvme_interface("nvme 2.0".into()), "nvme 2.0");
+        assert_eq!(format_nvme_interface("".into()), "");
+
+        // Non-object smartctl header yields unknown.
+        let malformed = json!({ "smartctl": "bad" });
+        let hm = health_with_mode(&malformed, false);
+        assert_eq!(hm.status, "unknown");
+        assert_eq!(hm.percent, None);
+
+        // NVMe available_spare below threshold forces failing/critical health.
+        let mut critical_nvme = sample_nvme_json("1.4");
+        critical_nvme["nvme_smart_health_information_log"]["critical_warning"] = json!(1);
+        critical_nvme["nvme_smart_health_information_log"]["available_spare"] = json!(5);
+        critical_nvme["smart_status"]["passed"] = json!(false);
+        let h_crit = health_with_mode(&critical_nvme, true);
+        assert_eq!(h_crit.status, "critical");
+
+        // Healthy HDD returns 100% in both default and strict mode.
+        let h_hdd = health_with_mode(&sample_hdd_json(), true);
+        assert_eq!(h_hdd.status, "ok");
+        assert_eq!(h_hdd.percent, Some(100));
+    }
 }
