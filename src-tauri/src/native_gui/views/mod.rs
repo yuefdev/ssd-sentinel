@@ -2,6 +2,7 @@ pub mod optimize;
 pub mod overview;
 pub mod recovery;
 pub mod smart;
+pub mod space;
 pub mod surface;
 
 use crate::native_gui::modal::PendingManifest;
@@ -15,6 +16,7 @@ pub enum Tab {
     Optimize,
     Surface,
     Recovery,
+    Space,
     Smart,
 }
 
@@ -25,6 +27,7 @@ impl Tab {
             Tab::Optimize => crate::i18n::pick(en, "Optimize Et", "Optimize"),
             Tab::Surface => crate::i18n::pick(en, "Yüzey & Hız", "Surface & Bench"),
             Tab::Recovery => crate::i18n::pick(en, "Veri Kurtarma", "Data Recovery"),
+            Tab::Space => crate::i18n::pick(en, "Alan Haritası", "Space Map"),
             Tab::Smart => crate::i18n::pick(en, "SMART & Günlük", "SMART & Logs"),
         }
     }
@@ -72,6 +75,13 @@ pub enum UiCommand {
         item_ids: Vec<String>,
     },
     ClearCheckpoint(String),
+    AnalyzeSpace {
+        path: String,
+        options: crate::space_map::SpaceScanOptions,
+    },
+    PickSpaceFolder {
+        options: crate::space_map::SpaceScanOptions,
+    },
     ReadLogs(String),
     LoadDiskDetails(String),
 }
@@ -84,6 +94,10 @@ pub enum WorkerEvent {
     OpBounds(Value),
     TierAnalysis(Value),
     DevAnalysis(Value),
+    SpaceAnalysis {
+        path: String,
+        report: Value,
+    },
     DiskHistory {
         disk_id: String,
         history: Box<Value>,
@@ -144,6 +158,16 @@ pub struct UiAppState {
     pub rec_selected_ids: Vec<String>,
     pub rec_preview: Value,
     pub rec_preview_tex: Option<(String, TextureHandle)>,
+
+    // Space map state
+    pub space_path: String,
+    pub space_depth: usize,
+    pub space_top: usize,
+    pub space_same_fs: bool,
+    pub space_min_size: String,
+    pub space_category: String,
+    pub space_report: Value,
+    pub space_scanning: bool,
 }
 
 impl Default for UiAppState {
@@ -183,6 +207,14 @@ impl Default for UiAppState {
             rec_selected_ids: Vec::new(),
             rec_preview: Value::Null,
             rec_preview_tex: None,
+            space_path: String::new(),
+            space_depth: 3,
+            space_top: 15,
+            space_same_fs: false,
+            space_min_size: String::new(),
+            space_category: String::new(),
+            space_report: Value::Null,
+            space_scanning: false,
         }
     }
 }

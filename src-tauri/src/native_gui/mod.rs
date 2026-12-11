@@ -438,6 +438,57 @@ impl SentinelApp {
                     self.ui_state.checkpoint = Value::Null;
                 }
             }
+            UiCommand::AnalyzeSpace { path, options } => {
+                self.ui_state.busy_status = Some(
+                    pick(
+                        en,
+                        "Alan haritası taranıyor...",
+                        "Analyzing space breakdown...",
+                    )
+                    .into(),
+                );
+                self.ui_state.space_scanning = true;
+                std::thread::spawn(move || {
+                    match core.analyze_space_with_options(&path, options) {
+                        Ok(report) => {
+                            let _ = tx.send(WorkerEvent::SpaceAnalysis { path, report });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(WorkerEvent::Toast {
+                                is_error: true,
+                                msg: e,
+                            });
+                        }
+                    }
+                    ctx.request_repaint();
+                });
+            }
+            UiCommand::PickSpaceFolder { options } => {
+                std::thread::spawn(move || {
+                    if let Some(folder) = rfd::FileDialog::new()
+                        .set_title(pick(
+                            en,
+                            "Taranacak Klasörü Seç",
+                            "Select Folder to Analyze",
+                        ))
+                        .pick_folder()
+                    {
+                        let path = folder.to_string_lossy().into_owned();
+                        match core.analyze_space_with_options(&path, options) {
+                            Ok(report) => {
+                                let _ = tx.send(WorkerEvent::SpaceAnalysis { path, report });
+                            }
+                            Err(e) => {
+                                let _ = tx.send(WorkerEvent::Toast {
+                                    is_error: true,
+                                    msg: e,
+                                });
+                            }
+                        }
+                    }
+                    ctx.request_repaint();
+                });
+            }
             UiCommand::ReadLogs(disk_id) => {
                 std::thread::spawn(move || {
                     match core.disk_action(&disk_id, "logs", None, None) {
@@ -490,11 +541,17 @@ impl SentinelApp {
             self.ui_state.busy_status = None;
             match ev {
                 WorkerEvent::Toast { is_error, msg } => {
+                    self.ui_state.space_scanning = false;
                     self.ui_state.toast = Some((is_error, msg));
                 }
                 WorkerEvent::OpBounds(v) => self.ui_state.op_bounds = v,
                 WorkerEvent::TierAnalysis(v) => self.ui_state.tier_analysis = v,
                 WorkerEvent::DevAnalysis(v) => self.ui_state.dev_analysis = v,
+                WorkerEvent::SpaceAnalysis { path, report } => {
+                    self.ui_state.space_path = path;
+                    self.ui_state.space_report = report;
+                    self.ui_state.space_scanning = false;
+                }
                 WorkerEvent::DiskHistory {
                     disk_id,
                     history,
@@ -653,6 +710,7 @@ impl eframe::App for SentinelApp {
                     Tab::Optimize,
                     Tab::Surface,
                     Tab::Recovery,
+                    Tab::Space,
                     Tab::Smart,
                 ] {
                     if ui
@@ -917,6 +975,15 @@ impl eframe::App for SentinelApp {
                     &mut cmds,
                 ),
                 Tab::Recovery => views::recovery::show(
+                    ui,
+                    &state,
+                    disk_ref,
+                    &mut self.ui_state,
+                    &palette,
+                    en,
+                    &mut cmds,
+                ),
+                Tab::Space => views::space::show(
                     ui,
                     &state,
                     disk_ref,
