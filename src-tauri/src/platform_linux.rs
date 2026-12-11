@@ -1195,3 +1195,77 @@ pub fn synthesize_sysfs_fallback_snapshots(inventory: &Value) -> Vec<Value> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescape_mount_and_udev_labels_decode_escaped_spaces() {
+        assert_eq!(unescape_mount_field("/mnt/My\\040Drive"), "/mnt/My Drive");
+        assert_eq!(unescape_mount_field("/plain/\\999"), "/plain/\\999");
+        assert_eq!(unescape_udev_label("EFI\\x20System"), "EFI System");
+    }
+
+    #[test]
+    fn mountinfo_diskstats_pcie_gen_and_scheduler_parsers_work() {
+        let mount_raw = "36 25 259:2 / /mnt/Data\\040Disk rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\nbad-line\n";
+        let mounts = parse_mountinfo_str(mount_raw);
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].mount_point, "/mnt/Data Disk");
+        assert_eq!(mounts[0].fstype, "ext4");
+        assert_eq!(mounts[0].source, "/dev/nvme0n1p2");
+
+        let stats_raw = " 259 0 nvme0n1 100 0 2000 50 300 0 4000 90 0 140 140\n 7 0 short\n";
+        let stats = parse_diskstats_str(stats_raw);
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0].name, "nvme0n1");
+        assert_eq!(stats[0].reads_completed, 100);
+        assert_eq!(stats[0].sectors_written, 4000);
+
+        assert_eq!(parse_pcie_gen("2.5 GT/s PCIe"), Some(1));
+        assert_eq!(parse_pcie_gen("16.0 GT/s PCIe"), Some(4));
+        assert_eq!(parse_pcie_gen("32 GT/s"), Some(5));
+        assert_eq!(parse_pcie_gen("unknown"), None);
+
+        let (cur, avail) = parse_scheduler_str("none [mq-deadline] bfq kyber");
+        assert_eq!(cur.as_deref(), Some("mq-deadline"));
+        assert_eq!(avail, vec!["none", "mq-deadline", "bfq", "kyber"]);
+    }
+
+    #[test]
+    fn block_filter_and_sysfs_fallback_snapshot_build_cleanly() {
+        assert!(is_physical_block_name("nvme0n1"));
+        assert!(is_physical_block_name("sda"));
+        assert!(!is_physical_block_name("nvme0c0n1"));
+        assert!(!is_physical_block_name("loop0"));
+        assert!(!is_physical_block_name("zram0"));
+        assert!(!is_physical_block_name("dm-1"));
+
+        let inv = json!({
+            "disks": [
+                {
+                    "device_path": "/dev/nvme0n1",
+                    "model": "NVMe Test",
+                    "serial": "SER-NVME",
+                    "disk_bytes": 500_000_000_000u64,
+                    "bus_type": 17,
+                    "rotational": 0
+                },
+                {
+                    "device_path": "/dev/sdb",
+                    "model": "USB SSD",
+                    "nvme_serial": "SER-USB",
+                    "disk_bytes": 250_000_000_000u64,
+                    "bus_type": 7,
+                    "rotational": 0
+                }
+            ]
+        });
+        let snaps = synthesize_sysfs_fallback_snapshots(&inv);
+        assert_eq!(snaps.len(), 2);
+        assert_eq!(snaps[0]["device"]["protocol"], "NVMe");
+        assert_eq!(snaps[0]["smartctl"]["exit_status"], 2);
+        assert_eq!(snaps[1]["device"]["protocol"], "USB");
+    }
+}
