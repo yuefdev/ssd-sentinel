@@ -5,7 +5,7 @@
 //                                                exempt from the backend translation table
 //
 // Rules
-//  1. Frontend (src/*.ts, TypeScript AST)
+//  1. Frontend (src/**/*.ts, TypeScript AST)
 //     - every `L(tr, en)` call has two non-empty arguments and the English one has no Turkish;
 //     - a Turkish string may only appear as the first argument of `L(...)`, in the Turkish branch
 //       of a `lang`/`en` conditional, in the translation tables (src/i18n.ts,
@@ -146,10 +146,20 @@ function inTurkishContext(node, fileName) {
   return false;
 }
 
+function tsFiles(dir) {
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...tsFiles(full));
+    else if (ent.isFile() && ent.name.endsWith(".ts")) out.push(full);
+  }
+  return out.sort((a, b) => a.localeCompare(b, "en"));
+}
+
 function checkTypeScript() {
   const srcDir = path.join(repoRoot, "src");
-  for (const name of fs.readdirSync(srcDir).filter((f) => f.endsWith(".ts"))) {
-    const file = path.join(srcDir, name);
+  for (const file of tsFiles(srcDir)) {
+    const name = path.basename(file);
     const text = fs.readFileSync(file, "utf8");
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
     const where = (n) => `${rel(file)}:${sf.getLineAndCharacterOfPosition(n.getStart()).line + 1}`;
