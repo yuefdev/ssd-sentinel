@@ -438,3 +438,45 @@ pub fn build_nvme_logs_snapshot(
 
     has_any.then_some(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_ascii_pd_number_and_le_decoders_handle_bounds() {
+        assert_eq!(hex_bytes(&[0x0a, 0xff, 0x00]), "0aff00");
+        assert_eq!(clean_ascii(b"  Samsung\x01SSD\x00EXTRA"), "Samsung SSD");
+        assert_eq!(parse_pd_disk_number("/dev/pd12"), Some(12));
+        assert_eq!(parse_pd_disk_number("/dev/sda"), None);
+
+        let buf = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        assert_eq!(le_u16(&buf, 0), Some(0x0201));
+        assert_eq!(le_u16(&buf, 15), None);
+        assert_eq!(le_u32(&buf, 0), Some(0x0403_0201));
+        assert_eq!(le_u64(&buf, 0), Some(0x0807_0605_0403_0201));
+        assert_eq!(
+            le_u128(&buf, 0),
+            Some(0x100f_0e0d_0c0b_0a09_0807_0605_0403_0201)
+        );
+    }
+
+    #[test]
+    fn format_smartctl_error_and_short_or_zero_nvme_buffers() {
+        assert!(format_smartctl_invalid_json_error(0xC000_0409, "").contains("0xC0000409"));
+        assert!(format_smartctl_invalid_json_error(0xC000_0005, "").contains("0xC0000005"));
+        assert!(
+            format_smartctl_invalid_json_error(1, "  permission denied  ")
+                .contains("permission denied")
+        );
+
+        // Too-short ctrl/log or all-zero log buffers must return None rather than fabricating telemetry.
+        assert!(
+            build_nvme_smart_snapshot("/dev/pd0", &[0; 100], None, &[1; 200], None, 0).is_none()
+        );
+        assert!(
+            build_nvme_smart_snapshot("/dev/pd0", &[1; 522], None, &[0; 200], None, 0).is_none()
+        );
+        assert!(build_nvme_logs_snapshot(None, None).is_none());
+    }
+}

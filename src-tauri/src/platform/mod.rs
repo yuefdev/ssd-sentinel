@@ -1,3 +1,10 @@
+//! Operating-system hardware discovery, identity mapping, and filesystem safety boundaries.
+//!
+//! Organized into focused submodules:
+//! - `nvme_win`: binary NVMe Identify/Log buffer decoders and smartctl error formatting.
+//! - `mapping`: 3-tier physical disk-to-volume identity matching (`attach_volumes`, `verify_disk_mapping`).
+//! - `win32` (Windows): Win32 SetupAPI, DeviceIoControl, and storage performance queries.
+
 use crate::{model::Disk, process};
 use serde_json::{json, Value};
 #[cfg(windows)]

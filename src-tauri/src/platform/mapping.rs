@@ -633,3 +633,42 @@ pub fn verify_disk_mapping(
     }
     Ok(mapped.clone())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_model_normalization_and_compatibility() {
+        assert_eq!(canonical("  MixedCase  "), "mixedcase");
+        assert_eq!(
+            normalize_model("NVMe Samsung SSD 980 PRO SCSI Disk Device"),
+            "samsung ssd 980 pro"
+        );
+        assert!(model_strings_compatible(
+            "Samsung SSD 980 PRO 1TB",
+            "NVMe Samsung SSD 980 PRO 1TB SCSI Disk Device"
+        ));
+        assert!(!model_strings_compatible("Samsung 980", "WDC WD10EZEX"));
+    }
+
+    #[test]
+    fn serial_variants_hex_ids_and_pcie_ceiling() {
+        assert!(serials_match("WD-WCC6Y1234567", "wcc6y1234567"));
+        // Byte-swapped ASCII serial decoded from Windows storage property string.
+        assert!(serials_match("ABCD1234", "BADC2143"));
+        assert!(
+            serials_match("ABCD1234", "3132333441424344")
+                || serials_match("1234ABCD", "3132333441424344")
+        );
+        assert!(!serials_match("", "ABCD1234"));
+
+        assert_eq!(
+            normalize_hex_id("eui.0025-38B1-2345-6789"),
+            Some("002538b123456789".to_owned())
+        );
+        assert_eq!(normalize_hex_id("0000000000000000"), None);
+        assert_eq!(pcie_ceiling_mb_s(4, 4), Some(7876));
+        assert_eq!(pcie_ceiling_mb_s(9, 4), None);
+    }
+}
