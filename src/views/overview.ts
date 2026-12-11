@@ -1,14 +1,14 @@
-import { icon } from "../icons";
+import { icon } from "../icons.ts";
 import {
   L,
   getLang,
   translateAlert,
   translateForecast,
   translateHealthExplanation,
-} from "../i18n";
+} from "../i18n.ts";
 import type { AppState, Disk, HealthForecast, History } from "../types";
-import { escape as e, formatInterface } from "../ui";
-import { chart, date, fmt, fmtBytes, fmtVolume, heading, metricCard, pill } from "./helpers";
+import { escape as e, formatInterface } from "../ui.ts";
+import { chart, date, fmt, fmtBytes, fmtVolume, heading, metricCard, pill } from "./helpers.ts";
 
 export interface OverviewViewProps {
   disk: Disk;

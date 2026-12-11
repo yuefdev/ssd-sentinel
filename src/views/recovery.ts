@@ -1,11 +1,11 @@
-import { icon } from "../icons";
+import { icon } from "../icons.ts";
 import {
   L,
   getLang,
   translateAppCategory,
   translateAppSource,
   type Lang,
-} from "../i18n";
+} from "../i18n.ts";
 import {
   defaultRecoveryFileFilters,
   filteredRecoveryFiles,
@@ -13,7 +13,7 @@ import {
   recoveryPager,
   recoveryPageWindow,
   type RecoveryTab,
-} from "../recovery-files";
+} from "../recovery-files.ts";
 import {
   canStart,
   escape as e,
@@ -21,7 +21,7 @@ import {
   inferAppRecoveryStatus,
   isRecoverableRow,
   type AppFilter,
-} from "../ui";
+} from "../ui.ts";
 import type { AppState, Disk, Job } from "../types";
 import {
   active,
@@ -37,7 +37,7 @@ import {
   options,
   pill,
   volumeSelectFor,
-} from "./helpers";
+} from "./helpers.ts";
 
 export interface RecoveryScanConfig {
   mode: "quick" | "deep" | "dev";

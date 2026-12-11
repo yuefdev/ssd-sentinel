@@ -1,8 +1,8 @@
-import { icon } from "../icons";
-import { L, getLang, localeTag, translateSmartField } from "../i18n";
+import { icon } from "../icons.ts";
+import { L, getLang, localeTag, translateSmartField } from "../i18n.ts";
 import type { AppState, Disk } from "../types";
-import { compareRaw, escape as e, hasNormalizedSmart } from "../ui";
-import { empty, fmt, heading, pill, statusText } from "./helpers";
+import { compareRaw, escape as e, hasNormalizedSmart } from "../ui.ts";
+import { empty, fmt, heading, pill, statusText } from "./helpers.ts";
 
 export interface SmartViewProps {
   disk: Disk;

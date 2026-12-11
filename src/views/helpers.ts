@@ -1,4 +1,4 @@
-import { icon } from "../icons";
+import { icon } from "../icons.ts";
 import {
   L,
   getLang,
@@ -7,7 +7,7 @@ import {
   translateDiskType,
   translateJobPhase,
   type Lang,
-} from "../i18n";
+} from "../i18n.ts";
 import {
   bytes,
   canStart,
@@ -15,7 +15,7 @@ import {
   format as f,
   isWriteLocked,
   mappingDisabledReason,
-} from "../ui";
+} from "../ui.ts";
 import type { AppState, Block, Disk, Job, OptimizationRecord, Volume } from "../types";
 
 export const fmt = (v: unknown, digits = 0) => f(v, digits, getLang());

@@ -1,7 +1,7 @@
-import { icon } from "../icons";
-import { L, getLang, translateBackendError, translateDiskType } from "../i18n";
+import { icon } from "../icons.ts";
+import { L, getLang, translateBackendError, translateDiskType } from "../i18n.ts";
 import type { AppState, Disk, Job } from "../types";
-import { canStart, canWrite, escape as e, evaluateBenchmarkSpeed } from "../ui";
+import { canStart, canWrite, escape as e, evaluateBenchmarkSpeed } from "../ui.ts";
 import {
   button,
   chart,
@@ -14,7 +14,7 @@ import {
   pill,
   volumeSelectFor,
   writeDisabledReasonFor,
-} from "./helpers";
+} from "./helpers.ts";
 
 export interface BenchSettings {
   profile: string;

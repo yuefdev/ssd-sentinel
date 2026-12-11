@@ -1,10 +1,10 @@
-import { icon } from "../icons";
+import { icon } from "../icons.ts";
 import {
   L,
   getLang,
   translateAutopilotStep,
   translateOptimizationTitle,
-} from "../i18n";
+} from "../i18n.ts";
 import {
   alignmentDescription,
   canMaintain,
@@ -14,7 +14,7 @@ import {
   formatInterface,
   isWriteLocked,
   ntfs8dot3Label,
-} from "../ui";
+} from "../ui.ts";
 import type {
   AppState,
   DevWorkspaceAnalysis,
@@ -37,8 +37,8 @@ import {
   optRecordFor,
   pill,
   volumeSelectFor,
-} from "./helpers";
-import { devWorkspaceCard, smartTierCard } from "./tiering";
+} from "./helpers.ts";
+import { devWorkspaceCard, smartTierCard } from "./tiering.ts";
 
 export interface OpBounds {
   disk_id: string;

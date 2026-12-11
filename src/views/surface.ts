@@ -1,4 +1,4 @@
-import { icon } from "../icons";
+import { icon } from "../icons.ts";
 import {
   L,
   getLang,
@@ -7,7 +7,7 @@ import {
   translateDiagnosis,
   translatePinpointLabel,
   translateScopeOrAdvice,
-} from "../i18n";
+} from "../i18n.ts";
 import type {
   AppState,
   Disk,
@@ -26,7 +26,7 @@ import {
   computeSurfaceStepper,
   escape as e,
   isWriteLocked,
-} from "../ui";
+} from "../ui.ts";
 import {
   active,
   autoSurfaceMibFor,
@@ -46,7 +46,7 @@ import {
   pill,
   volumeSelectFor,
   writeDisabledReasonFor,
-} from "./helpers";
+} from "./helpers.ts";
 
 export interface SurfaceViewProps {
   disk: Disk;

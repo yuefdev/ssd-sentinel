@@ -1,10 +1,10 @@
-import { icon } from "../icons";
+import { icon } from "../icons.ts";
 import {
   L,
   getLang,
   translateScopeOrAdvice,
   translateTierAnalysis,
-} from "../i18n";
+} from "../i18n.ts";
 import {
   canStart,
   canWrite,
@@ -18,7 +18,7 @@ import {
   slcPressureBadge,
   tierCategoryBadge,
   tierScoreBadge,
-} from "../ui";
+} from "../ui.ts";
 import type {
   AppState,
   DevWorkspaceAnalysis,
@@ -38,7 +38,7 @@ import {
   jobProgress,
   optBtn,
   pill,
-} from "./helpers";
+} from "./helpers.ts";
 
 export interface SmartTierCardProps {
   d: Disk;
