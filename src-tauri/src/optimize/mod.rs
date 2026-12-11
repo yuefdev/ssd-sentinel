@@ -1,53 +1,15 @@
 use crate::{
     core::{lock, Core},
-    model::Disk,
     platform, process,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OptimizeRequest {
-    pub action: String,
-    pub target: String,
-    pub value: String,
-    pub confirmation: String,
-}
-
-fn validate_letter(letter: &str, en: bool) -> Result<(), String> {
-    if !platform::is_valid_volume_id(letter) {
-        return Err(crate::i18n::pick(
-            en,
-            "Geçersiz bölüm/bağlama noktası.",
-            "Invalid volume identifier.",
-        )
-        .into());
-    }
-    Ok(())
-}
-
-fn split_target(target: &str, en: bool) -> Result<(&str, &str), String> {
-    let (disk_id, letter) = target.split_once(':').ok_or(crate::i18n::pick(
-        en,
-        "Hedef biçimi geçersiz (<disk_id>:<harf> bekleniyor).",
-        "Invalid target format (expected <disk_id>:<letter>).",
-    ))?;
-    if disk_id.is_empty() {
-        return Err(
-            crate::i18n::pick(en, "Disk kimliği boş olamaz.", "Drive ID cannot be empty.").into(),
-        );
-    }
-    validate_letter(letter, en)?;
-    Ok((disk_id, letter))
-}
-
-fn verify_disk(core: &Core, disk_id: &str) -> Result<Disk, String> {
-    let disk = core.live_disk(disk_id)?;
-    let inventory = platform::inventory(&core.stop)?;
-    platform::verify_disk_mapping(&core.disks()?, &disk, &inventory)
-}
+mod types;
+#[cfg(any(windows, test))]
+use types::validate_letter;
+pub use types::OptimizeRequest;
+use types::{split_target, verify_disk};
 
 #[cfg(windows)]
 fn set_write_cache_ioctl(disk_number: u64, enable: bool, en: bool) -> Result<bool, String> {
