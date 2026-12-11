@@ -1766,3 +1766,95 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
             .into()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Config;
+    use std::path::PathBuf;
+
+    #[test]
+    fn validate_letter_and_split_target_enforce_syntax() {
+        assert!(validate_letter("C", true).is_ok());
+        assert!(validate_letter("/mnt/nvme", true).is_ok());
+        assert!(validate_letter("", true).is_err());
+        assert!(validate_letter("C;calc", false).is_err());
+
+        assert_eq!(split_target("disk-1:D", true).unwrap(), ("disk-1", "D"));
+        assert_eq!(
+            split_target("nvme0:/data", false).unwrap(),
+            ("nvme0", "/data")
+        );
+        assert!(split_target("disk-1", true).is_err());
+        assert!(split_target(":C", true).is_err());
+        assert!(split_target("disk-1:..", true).is_err());
+    }
+
+    #[test]
+    fn optimize_request_denies_unknown_fields() {
+        let valid: OptimizeRequest = serde_json::from_value(json!({
+            "action": "ntfs_trim",
+            "target": "system",
+            "value": "enable",
+            "confirmation": "optimize:ntfs_trim:system"
+        }))
+        .unwrap();
+        assert_eq!(valid.action, "ntfs_trim");
+
+        let unknown = serde_json::from_value::<OptimizeRequest>(json!({
+            "action": "ntfs_trim",
+            "target": "system",
+            "value": "enable",
+            "confirmation": "optimize:ntfs_trim:system",
+            "extra": true
+        }));
+        assert!(unknown.is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_block_name_validates_device_leaf() {
+        assert_eq!(linux_block_name("/dev/nvme0n1").unwrap(), "nvme0n1");
+        assert_eq!(linux_block_name("/dev/dm-0").unwrap(), "dm-0");
+        assert!(linux_block_name("/dev/sda;id").is_err());
+        assert!(linux_block_name("").is_err());
+    }
+
+    #[test]
+    fn execute_rejects_unsupported_action_bad_confirmation_and_replay() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let core = Core::new(Config {
+            smartctl: PathBuf::from("smartctl"),
+            data_dir: data_dir.path().to_path_buf(),
+            snapshot_dir: Some(fixtures),
+        })
+        .unwrap();
+
+        let bad_action = OptimizeRequest {
+            action: "drop_tables".into(),
+            target: "system".into(),
+            value: "1".into(),
+            confirmation: "optimize:drop_tables:system".into(),
+        };
+        assert!(execute(&core, &bad_action).is_err());
+
+        let bad_conf = OptimizeRequest {
+            action: "ntfs_trim".into(),
+            target: "system".into(),
+            value: "enable".into(),
+            confirmation: "wrong".into(),
+        };
+        assert!(execute(&core, &bad_conf).is_err());
+
+        let replay_req = OptimizeRequest {
+            action: "ntfs_trim".into(),
+            target: "system".into(),
+            value: "enable".into(),
+            confirmation: "optimize:ntfs_trim:system".into(),
+        };
+        assert!(execute(&core, &replay_req).is_err());
+
+        core.shutdown();
+    }
+}
