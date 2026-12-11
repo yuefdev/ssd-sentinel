@@ -17,7 +17,6 @@ import {
   translateBackendError,
   translateJobPhase,
   translateRecoveryText,
-  translateDiskType,
   translateTierAnalysis,
   translateUpdateMessage,
   type Lang,
@@ -81,6 +80,7 @@ import {
 } from "./views/tools";
 import { optimizeView, type OpBounds } from "./views/optimize";
 import { performanceView } from "./views/performance";
+import { header, navigation, type Page } from "./views/shell";
 import {
   activeRecoveryTab as activeRecoveryTabFor,
   recoveryView,
@@ -92,26 +92,6 @@ import { mergedTierMoves as mergedTierMovesFor } from "./views/tiering";
 import "./style.css";
 import "./recovery.css";
 
-type Page =
-  | "overview"
-  | "smart"
-  | "performance"
-  | "optimize"
-  | "surface"
-  | "recovery"
-  | "history"
-  | "tools";
-const getPages = (): [Page, string, string][] => [
-  ["overview", L("Genel Bakış", "Overview"), "overview"],
-  ["optimize", L("Optimizasyon", "Optimize"), "bolt"],
-  ["surface", L("Yüzey Onarımı", "Surface Repair"), "surface"],
-  ["recovery", L("Dosya Kurtarma", "File Recovery"), "recover"],
-  ["performance", L("Hız Testi", "Benchmark"), "performance"],
-  ["smart", L("SMART Verileri", "SMART Data"), "smart"],
-  ["history", L("Geçmiş", "History"), "history"],
-  ["tools", L("Bakım & Ayarlar", "Tools & Settings"), "tools"],
-];
-const mainPages = new Set<Page>(["overview", "optimize", "surface", "recovery"]);
 const hadStoredLang = (() => {
   try {
     return !!localStorage.getItem("sentinel-lang");
@@ -224,45 +204,6 @@ function toast(rawText: string, error = false) {
   window.setTimeout(() => {
     if (node.textContent === text) node.className = "";
   }, 6500);
-}
-
-function navItem([key, title, ico]: [Page, string, string]): string {
-  const alerts = events.filter((v) => v.level !== "info").length;
-  return `<button type="button" class="nav-item ${page === key ? "selected" : ""}" data-page="${key}" ${page === key ? 'aria-current="page"' : ""}>${icon(ico)}<span>${title}</span>${key === "history" && alerts ? `<span class="nav-count">${alerts}</span>` : ""}</button>`;
-}
-
-function navigation(): string {
-  const lang = getLang();
-  const pages = getPages();
-  const verShort = state?.version?.split(".").slice(0, 2).join(".") || "1.10";
-  return `<aside class="sidebar">
-    <div class="brand"><span class="brand-mark"><img class="brand-logo" src="${brandLogo}" alt="" /></span><div>SSD Sentinel<small>STORAGE DIAGNOSTICS</small></div><span class="version">${e(verShort)}</span></div>
-    <div class="nav-label">${L("ANA İŞLEMLER", "CORE WORKSPACE")}</div>
-    <nav aria-label="${L("Ana navigasyon", "Primary navigation")}">${pages.filter(([key]) => mainPages.has(key)).map(navItem).join("")}</nav>
-    <div class="nav-label">${L("DETAYLAR", "DIAGNOSTICS")}</div>
-    <nav aria-label="${L("Ayrıntılı ekranlar", "Detailed views")}">${pages.filter(([key]) => !mainPages.has(key)).map(navItem).join("")}</nav>
-    <div class="nav-label disk-label"><span>${L("BAĞLI DİSKLER", "CONNECTED DRIVES")}</span><span>${state?.disks.length ?? 0}</span></div>
-    <div class="disk-list" aria-label="${L("Disk seçimi", "Drive selector")}">${state?.disks.length ? state.disks.map((d) => `<button type="button" data-disk="${d.id}" class="disk-tile ${selected === d.id ? "selected" : ""}" aria-pressed="${selected === d.id}"><span class="disk-symbol">${icon("disk")}</span><span class="disk-tile-main"><strong>${e(d.model)}</strong><small>${e(translateDiskType(d.type, lang))} <span>·</span> ${fmtBytes(d.metrics.capacity_bytes)}</small><span class="disk-tile-bottom"><i class="dot ${d.health.status}"></i>${d.health.percent === null ? L("Bilinmiyor", "Unknown") : L(`%${d.health.percent}`, `${d.health.percent}%`)}<em>${fmt(d.metrics.temperature_c)} °C</em></span></span></button>`).join("") : `<div class="sidebar-empty">${L("Disk bilgileri bekleniyor", "Waiting for drive telemetry")}</div>`}</div>
-    <div class="sidebar-bottom"><div class="local-badge">${icon("shield")}<div><strong>${L("Yerel ve size özel", "Local & private")}</strong><small>${L("Verileriniz bu cihazda kalır", "All data stays on this device")}</small></div></div><div class="sidebar-controls"><button type="button" class="theme-button" data-action="theme">${icon(document.documentElement.dataset.theme === "dark" ? "sun" : "moon")}<span>${document.documentElement.dataset.theme === "dark" ? L("Açık tema", "Light theme") : L("Koyu tema", "Dark theme")}</span>${icon("settings")}</button><div class="lang-toggle" role="group" aria-label="${L("Dil seçimi", "Language")}"><button type="button" data-lang="tr" class="${lang === "tr" ? "selected" : ""}" aria-pressed="${lang === "tr"}">TR</button><button type="button" data-lang="en" class="${lang === "en" ? "selected" : ""}" aria-pressed="${lang === "en"}">EN</button></div></div></div>
-  </aside>`;
-}
-
-function header(d?: Disk): string {
-  const warnings =
-    state?.disks.reduce(
-      (n, d) =>
-        n +
-        d.alerts.filter((a) => a.level === "warning" || a.level === "critical")
-          .length,
-      0,
-    ) ?? 0;
-  const pageTitle = getPages().find((p) => p[0] === page)?.[1];
-  const writeLocked = isWriteLocked(state);
-  const guardBtn =
-    state?.source === "live"
-      ? `<button type="button" data-action="toggle-write-guard" class="button compact write-guard-btn ${writeLocked ? "locked" : "unlocked"}" aria-pressed="${!writeLocked}" title="${e(writeLocked ? L("Salt-okunur koruma etkin: disklere yazan işlemler kilitli", "Read-Only Guard active: mutating operations blocked") : L("Yazma modu açık: kilitlemek için tıklayın", "Write mode unlocked: click to re-lock Read-Only"))}">${icon(writeLocked ? "lock" : "unlock")}<span>${writeLocked ? L("Salt-Okunur", "Read-Only") : L("Yazma Açık", "Write Unlocked")}</span></button>`
-      : "";
-  return `<header class="toolbar"><div class="breadcrumb">${L("Depolama", "Storage")} <span>/</span> <strong>${e(pageTitle)}</strong></div><div class="toolbar-actions"><span class="connection ${state?.source === "replay" ? "recorded" : state?.stale ? "stale" : ""}"><i></i>${state?.source === "replay" ? L("Kaydedilmiş ölçüm", "Snapshot replay") : state?.stale ? L("Ölçüm güncel değil", "Stale telemetry") : L("Canlı izleme", "Live monitoring")}</span>${guardBtn}<button type="button" class="icon-button notification-button" data-goto="history" aria-label="${L("Uyarıları aç", "Open alerts")}">${icon("bell")}${warnings ? "<i></i>" : ""}</button><span class="toolbar-divider"></span><button type="button" class="button compact accent-outline toolbar-recovery-btn ${page === "recovery" ? "toggled" : ""}" data-goto="recovery">${icon("recover")}<span>${L("Dosya Kurtar", "File Recovery")}</span></button>${!state?.admin && state?.source === "live" ? button("elevate", L("Yönetici olarak aç", "Run as Admin"), "lock", "compact primary", pending) : ""}${button("refresh", state?.updating ? L("Okunuyor…", "Reading…") : L("Yenile", "Refresh"), "refresh", "compact", pending || !!state?.updating)}${button("export", L("Rapor al", "Export JSON"), "export", "compact quiet", !d)}${button("export-html", "HTML", "export", "compact quiet", !d)}</div></header>`;
 }
 
 const heading = (
@@ -461,7 +402,7 @@ function render() {
     page !== "tools"
       ? `<div class="update-banner" role="status"><div class="update-banner-main">${icon("info")}<div><strong>${L(`Yeni sürüm hazır: ${e(updateStatus.latest ?? "")}`, `New release available: ${e(updateStatus.latest ?? "")}`, lang)}</strong><p>${(isPortableEdition() ? L("Resmi taşınabilir .zip, SHA-256 ile doğrulanarak .\\data\\updates klasörüne indirilir.", "The official portable .zip is downloaded to .\\data\\updates and verified with SHA-256.", lang) : L("Resmi GitHub sürümü SHA-256 doğrulaması ile tek tıkla kurulabilir.", "Official GitHub release verified with SHA-256 — one click to install.", lang))}</p></div></div><div class="inline-actions">${updateStatus.download_url && updateStatus.asset_name ? button("install-update", (isPortableEdition() ? L("Taşınabilir .zip İndir (SHA-256)", "Download Portable .zip (SHA-256)", lang) : L("İndir ve Güncelle (SHA-256)", "Download &amp; Update (SHA-256)", lang)), "export", "compact primary", pending) : ""}${updateStatus.url ? button("open-release", L("Sürüm Notları", "Release Notes", lang), "arrow", "compact quiet", pending) : ""}${button("dismiss-update-banner", L("Daha sonra", "Later", lang), "stop", "compact quiet", false)}</div></div>`
       : "";
-  root.innerHTML = `${navigation()}<div class="workspace">${header(d)}<main id="main" tabindex="-1">${connectionError ? `<div class="error-banner">${icon("alert")}${e(translateBackendError(connectionError, lang))}</div>` : ""}${state?.error ? `<div class="error-banner">${icon("alert")}${e(translateBackendError(state.error, lang))}</div>` : ""}${partialBanner}${updateBanner}${state?.source === "replay" ? `<div class="replay-banner">${icon("history")}${L("Kaydedilmiş SMART ölçümleri görüntüleniyor. Canlı disk işlemleri devre dışı.", "Snapshot replay active. Live disk operations are disabled.", lang)}</div>` : ""}${content}<footer class="page-footer"><span>${icon("shield")}SSD Sentinel <b>v${e(state?.version ?? "1.12.1")}</b></span><span>${L("Yerel ölçüm. Açık veri. Bilinçli karar.", "Local telemetry. Transparent data. Informed action.", lang)}</span><span class="rust-badge">Rust <i>+</i> Tauri</span></footer></main>${state?.job && active(state.job) ? `<div class="active-job-bar"><span class="live-dot"></span><div><strong>${e(state.job.model)} · ${e(fmtVolume(state.job.letter))}</strong><small>${e(translateJobPhase(state.job.phase, lang))}</small></div><progress max="100" value="${state.job.progress}"></progress><b>${state.job.progress}%</b>${button("cancel-job", L("Durdur", "Stop", lang), "stop", "compact danger", state.job.status === "cancelling")}</div>` : ""}</div>`;
+  root.innerHTML = `${navigation({ state, page, selected, events, brandLogoUrl: brandLogo, isDark: document.documentElement.dataset.theme === "dark" })}<div class="workspace">${header({ state, disk: d, page, pending })}<main id="main" tabindex="-1">${connectionError ? `<div class="error-banner">${icon("alert")}${e(translateBackendError(connectionError, lang))}</div>` : ""}${state?.error ? `<div class="error-banner">${icon("alert")}${e(translateBackendError(state.error, lang))}</div>` : ""}${partialBanner}${updateBanner}${state?.source === "replay" ? `<div class="replay-banner">${icon("history")}${L("Kaydedilmiş SMART ölçümleri görüntüleniyor. Canlı disk işlemleri devre dışı.", "Snapshot replay active. Live disk operations are disabled.", lang)}</div>` : ""}${content}<footer class="page-footer"><span>${icon("shield")}SSD Sentinel <b>v${e(state?.version ?? "1.12.1")}</b></span><span>${L("Yerel ölçüm. Açık veri. Bilinçli karar.", "Local telemetry. Transparent data. Informed action.", lang)}</span><span class="rust-badge">Rust <i>+</i> Tauri</span></footer></main>${state?.job && active(state.job) ? `<div class="active-job-bar"><span class="live-dot"></span><div><strong>${e(state.job.model)} · ${e(fmtVolume(state.job.letter))}</strong><small>${e(translateJobPhase(state.job.phase, lang))}</small></div><progress max="100" value="${state.job.progress}"></progress><b>${state.job.progress}%</b>${button("cancel-job", L("Durdur", "Stop", lang), "stop", "compact danger", state.job.status === "cancelling")}</div>` : ""}</div>`;
   const recoveryPageCheckbox = root.querySelector<HTMLInputElement>("#rec-select-page[data-partial]");
   if (recoveryPageCheckbox) recoveryPageCheckbox.indeterminate = true;
   document.querySelector("#main")!.scrollTop = scroll;
