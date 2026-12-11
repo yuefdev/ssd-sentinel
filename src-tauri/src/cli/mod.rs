@@ -1,3 +1,6 @@
+//! Cross-platform headless CLI dispatcher (`--cli <SUBCOMMAND>` / `ssd-sentinel-cli`)
+//! sharing the core safety model, ephemeral write-unlock guards, and snapshot replay mode.
+
 use crate::{
     core::{Config, Core, JobRequest},
     dev_workspace, exporter, monitor, paths, platform, report, space_map, tiering,

@@ -1,3 +1,6 @@
+//! Headless drive health watcher (`--cli watch`) with per-drive alert deduplication,
+//! cooldown suppression, and multi-target HTTP/HTTPS webhook notifications.
+
 mod webhook;
 
 use crate::cli::{self, CliCommon};

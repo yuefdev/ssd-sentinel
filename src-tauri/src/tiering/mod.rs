@@ -1,3 +1,6 @@
+//! SMART-guarded hot/cold storage tiering, CoW/hardlink-aware reclaim scoring, and SHA-256
+//! verified relocation using transparent NTFS junctions or POSIX symlinks with SQLite rollback.
+
 #[cfg(any(windows, test))]
 use crate::process;
 use crate::{

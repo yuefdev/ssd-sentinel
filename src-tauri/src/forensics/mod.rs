@@ -1,3 +1,6 @@
+//! Strictly read-only forensic trace analysis for uninstalled applications, games,
+//! Prefetch/ShimCache/UserAssist records, NTFS `$UsnJrnl`/`$I30` slack, and Linux trash/snapshots.
+
 mod app_identity;
 mod game_configs;
 mod known_apps;

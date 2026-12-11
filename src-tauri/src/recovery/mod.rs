@@ -1,3 +1,6 @@
+//! Read-only file recovery scanning (`$MFT`, VSS shadow copies, Recycle Bin / XDG Trash, header
+//! carving) and SHA-256-verified external-volume restoration with anti-overwrite guards.
+
 #[cfg(test)]
 use crate::forensics::AppDataEntry;
 #[cfg(any(windows, test))]

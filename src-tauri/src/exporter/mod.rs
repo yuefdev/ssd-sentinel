@@ -1,3 +1,6 @@
+//! Zero-dependency Prometheus v0.0.4 `/metrics` and `/healthz` loopback HTTP exporter
+//! (`--cli exporter`) serving drive health, temperature, wear counters, and build metadata.
+
 use crate::{
     cli::{self, CliCommon},
     core::Core,

@@ -1,3 +1,6 @@
+//! Raw LBA zone surface diagnostics, pinpoint sector refresh/relocation, and bad-zone isolation
+//! with checkpoint resumption and default read-only guard enforcement.
+
 #[cfg(windows)]
 use crate::surface_triage::Action;
 use crate::{
