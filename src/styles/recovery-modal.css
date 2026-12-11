@@ -1,0 +1,283 @@
+/* Deleted app cards and recovery previews */
+.app-bundle-grid {
+  grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
+}
+.app-bundle-card {
+  padding: 14px 15px;
+  gap: 10px;
+  border-left: 3px solid var(--line);
+}
+.app-bundle-card.app-status-full_restore {
+  border-left-color: var(--accent);
+}
+.app-bundle-card.app-status-installer_found {
+  border-left-color: var(--blue);
+}
+.app-bundle-card.app-status-reinstall_only {
+  border-left-color: var(--amber);
+}
+.app-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.app-card-title {
+  min-width: 0;
+  flex: 1;
+}
+.app-card-title strong {
+  display: block;
+  font-size: 13.5px;
+  color: var(--text);
+}
+.app-card-title small {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.app-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.app-status-badge {
+  font-size: 10px;
+  padding: 4px 8px;
+}
+.app-conf-meta {
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.app-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--secondary);
+}
+.app-card-meta > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.app-card-meta .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+.app-card-action {
+  margin-top: 2px;
+}
+.app-primary-btn {
+  width: 100%;
+  justify-content: center;
+}
+.app-evidence-details {
+  border-top: 1px solid var(--line-soft);
+  padding-top: 8px;
+  margin-top: auto;
+}
+.app-evidence-details > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.app-evidence-details > summary::-webkit-details-marker {
+  display: none;
+}
+.app-evidence-details > summary .icon {
+  width: 13px;
+  height: 13px;
+  transition: transform 0.15s ease;
+}
+.app-evidence-details[open] > summary .icon {
+  transform: rotate(90deg);
+}
+.app-evidence-body {
+  margin-top: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.app-ev-line span {
+  display: block;
+  font-size: 9.5px;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.app-ev-line code {
+  display: block;
+  font-size: 10px;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+  background: var(--card);
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  padding: 5px 7px;
+}
+.app-ev-winget {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.app-ev-winget code {
+  flex: 1;
+  min-width: 120px;
+  font-size: 10px;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+  background: var(--card);
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  padding: 5px 7px;
+}
+/* Preview modal inside #confirmation */
+dialog:has(.preview-modal) {
+  width: min(640px, calc(100vw - 28px));
+  padding: 24px;
+}
+.preview-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.preview-head h2 {
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.preview-repair-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  font-size: 11.5px;
+}
+.preview-repair-banner .icon {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+  margin-top: 2px;
+}
+.preview-repair-banner p {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--secondary);
+}
+.preview-image-wrap {
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--input);
+  border: 1px solid var(--line);
+  margin-bottom: 8px;
+}
+.preview-image {
+  max-width: 100%;
+  max-height: 50vh;
+  object-fit: contain;
+  border-radius: 4px;
+}
+.preview-text {
+  max-height: 45vh;
+  margin: 0 0 8px !important;
+  font-family: "Cascadia Code", Consolas, monospace;
+}
+.preview-meta {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.preview-kv {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 8px 14px;
+  padding: 14px;
+  margin: 0;
+  border-radius: 8px;
+  background: var(--input);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+}
+.preview-kv dt {
+  color: var(--muted);
+}
+.preview-kv dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.preview-unavailable {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 8px;
+  background: var(--input);
+  border: 1px solid var(--line);
+}
+.preview-unavailable .icon {
+  width: 18px;
+  height: 18px;
+  color: var(--amber);
+  margin-top: 2px;
+}
+.preview-unavailable p {
+  font-size: 11.5px;
+  color: var(--secondary);
+  margin-top: 4px;
+}
+
+@media (max-width: 700px) {
+  .disk-list {
+    overflow-y: visible;
+    flex: 0 0 auto;
+  }
+  .forecast-metrics {
+    grid-template-columns: 1fr;
+  }
+  .surface-stepper {
+    grid-template-columns: 1fr;
+  }
+  .resume-banner-actions {
+    width: 100%;
+  }
+  .resume-banner-actions .button,
+  .batch-bar-actions .button,
+  .app-primary-btn,
+  .autopilot-hero .button {
+    flex: 1 1 auto;
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
+    height: auto;
+    min-height: 34px;
+    padding: 6px 10px;
+  }
+  .app-bundle-grid {
+    grid-template-columns: 1fr;
+  }
+  .app-ev-winget code {
+    min-width: 0;
+  }
+  .preview-kv {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}
+
