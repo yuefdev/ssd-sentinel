@@ -27,8 +27,8 @@ flowchart TB
     end
 
     subgraph Engines["Specialized Storage Engines"]
-        RO["Read-Only: model.rs, forensics/, recovery/, media_repair/, space_map/, surface_triage.rs"]
-        RW["Guarded Mutating: jobs.rs (IOCP / io_uring), surface_heal/, tiering/, dev_workspace/, optimize.rs"]
+        RO["Read-Only: model/, forensics/, recovery/, media_repair/, space_map/, surface_triage.rs"]
+        RW["Guarded Mutating: jobs/ (IOCP / io_uring), surface_heal/, tiering/, dev_workspace/, optimize/"]
     end
 
     subgraph OS["OS Storage Stacks & Tooling"]
@@ -67,8 +67,8 @@ flowchart TB
 |---|---|---|---|---|
 | [`core.rs`](../src-tauri/src/core.rs) | App state, `Permit` lock, `read_only_guard`, confirmation verification | Config/SQLite only | None | Enforces guard |
 | [`desktop.rs`](../src-tauri/src/desktop.rs) | Tauri 2 IPC commands, tray, native dialogs, explicit GitHub updater | Temp update dir only | User-clicked HTTPS (`WinHttp`) | N/A |
-| [`model.rs`](../src-tauri/src/model.rs) | SMART JSON normalization, health scoring, 7-day forecast | None (pure data) | None | No |
-| [`platform.rs`](../src-tauri/src/platform.rs) | `smartctl` spawn, SetupAPI/CfgMgr PCIe queries, physical/volume mapping | Read-only queries (`ReTrim` gated) | None | Only `ReTrim` |
+| [`model/`](../src-tauri/src/model/mod.rs) | SMART JSON normalization (`types`, `fields`), health scoring (`health`), 7-day forecast (`forecast`) | None (pure data) | None | No |
+| [`platform/`](../src-tauri/src/platform/mod.rs) | `smartctl` spawn, SetupAPI/CfgMgr PCIe queries (`win32`), NVMe binary builders (`nvme_win`), 3-tier identity mapping (`mapping`) | Read-only queries (`ReTrim` gated) | None | Only `ReTrim` |
 | [`process.rs`](../src-tauri/src/process.rs) | Bounded child process runner with timeout & cancellation reaping | None | None | No |
 | [`store.rs`](../src-tauri/src/store.rs) | Local SQLite persistence (`%LOCALAPPDATA%\SSD Sentinel\history.sqlite3`) | Local SQLite DB | None | No |
 | [`i18n.rs`](../src-tauri/src/i18n.rs) | `pick(en, tr, en_str)`: the single place the Rust core chooses between Turkish and English text (used by `Core::t`, `phase_bi`, errors, notifications, HTML report) | None | None | No |
@@ -77,14 +77,14 @@ flowchart TB
 | [`forensics/`](../src-tauri/src/forensics/mod.rs) | `$UsnJrnl`, `$I30` slack, Prefetch, ShimCache, UserAssist, VSS, Linux trash/snapshots parsing | **Strictly Read-Only** | None | No |
 | [`recovery/`](../src-tauri/src/recovery/mod.rs) | `$MFT` / Recycle Bin / VSS / header carving, external restoration (`sha256` verified) | Read-only source; writes only to user-picked dest | None | No |
 | [`media_repair/`](../src-tauri/src/media_repair/mod.rs) | In-memory JPEG/PNG/GIF/BMP/WEBP/MP4/AVI/MKV/WAV structural repair | Memory buffers only | None | No |
-| [`jobs.rs`](../src-tauri/src/jobs.rs) | Win32 IOCP Direct-I/O benchmark, file read/write surface checks | Temp payload on target volume | None | **Yes** (except `defrag /A`) |
+| [`jobs/`](../src-tauri/src/jobs/mod.rs) | Win32 IOCP Direct-I/O benchmark, options/profiles (`options`), verified temp area (`area`), Autopilot workflows (`autopilot`) | Temp payload on target volume | None | **Yes** (except `defrag /A`) |
 | [`surface_heal/`](../src-tauri/src/surface_heal/mod.rs) | Raw LBA 200-zone scan, 4K sector micro-probe, pinpoint relocation, quarantine | `physical_scan`: Read-only; repair/isolate: Mutating | None | **Yes** for repair/isolate |
 | [`tiering/`](../src-tauri/src/tiering/mod.rs) | Hot/cold candidate scoring, SHA-256 relocation, NTFS junctions / POSIX symlinks | Analysis: Read-only; relocate/rollback/tier job: Mutating | None | **Yes** for relocate/rollback/tier jobs |
 | [`cow_fs.rs`](../src-tauri/src/cow_fs.rs) | Hardlink `(dev, ino)` deduplication, Btrfs subvolume boundary detection (`statfs` / `ino == 256`), and Linux `FICLONE` reflink awareness | **Strictly Read-Only** (`try_ficlone` opt-in helper) | None | No |
 | [`dev_workspace/`](../src-tauri/src/dev_workspace/mod.rs) | Developer project artifact radar, AI model/package cache & WSL/Docker VHDX discovery, allowlisted safe cleaning | Analysis: Read-only; `clean_dev_artifact`: Mutating | None | **Yes** for `clean_dev_artifact` |
 | [`space_map/`](../src-tauri/src/space_map/mod.rs) | Parallel read-only space breakdown, treemap (`--depth`/`--top`/`--min-size`/`--category`/`--same-fs`), `cow_fs` hardlink deduplication, and extension/category summaries | **Strictly Read-Only** (`symlink_metadata` + `read_dir`) | None | No |
 | [`usb_bridge.rs`](../src-tauri/src/usb_bridge.rs) | Ordered USB-SATA/USB-NVMe `smartctl -d` bridge probing (`sat` .. `usbsunplus`) with SQLite cache & invalidation | Read-only SMART probe | None | No |
-| [`optimize.rs`](../src-tauri/src/optimize.rs) | Write cache IOCTL, TRIM/`fstrim.timer`, PCIe ASPM, hibernation/`vm.swappiness`, `io_scheduler`, OP shrink/extend, `long_paths`, `ntfs_8dot3`, `compact_wsl_vhdx` | `query_op_bounds`: Read-only; mutations: Mutating | None | **Yes** (except `query_op_bounds`, `autostart`) |
+| [`optimize/`](../src-tauri/src/optimize/mod.rs) | Write cache IOCTL, TRIM/`fstrim.timer`, PCIe ASPM, hibernation/`vm.swappiness`, `io_scheduler`, OP shrink/extend, `long_paths`, `ntfs_8dot3`, `compact_wsl_vhdx` (`types`, `helpers`) | `query_op_bounds`: Read-only; mutations: Mutating | None | **Yes** (except `query_op_bounds`, `autostart`) |
 | [`platform_linux.rs`](../src-tauri/src/platform_linux.rs) | `/sys/block`, `/sys/class/nvme`, `/proc/self/mountinfo`, `/proc/diskstats`, `FS_IOC_FIEMAP`, `FITRIM` | Read-only hardware telemetry (`fstrim` gated) | None | Only `FITRIM` |
 | [`nvme_ioctl/`](../src-tauri/src/nvme_ioctl/mod.rs) | Native Linux `NVME_IOCTL_ADMIN_CMD` & `SG_IO` (`0x2285`) ATA PASS-THROUGH(16) SMART parsers + `S_IFBLK`-verified `ioctl` runner with `smartctl` fallback | **Strictly Read-Only** (`O_RDONLY`) | None | No (uses Polkit helper only if elevated) |
 | [`linux_udisks.rs`](../src-tauri/src/linux_udisks.rs) | Pure-Rust `zbus` D-Bus `org.freedesktop.UDisks2` SMART telemetry | Read-only D-Bus query | None | No |
@@ -95,7 +95,7 @@ flowchart TB
 | [`native_gui/`](../src-tauri/src/native_gui/mod.rs) | Pure-Rust Linux desktop shell (`eframe`/`egui`), 6 tabs (including `views/space.rs` Space Map), XDG Portal pickers/theme, `zbus` StatusNotifierItem tray, `ureq` updater | Config/SQLite + user-clicked updates | User-clicked GitHub HTTPS | Enforces guard & Dry-Run modal |
 | [`cli/`](../src-tauri/src/cli/mod.rs) & [`ssd_sentinel_cli.rs`](../src-tauri/src/bin/ssd_sentinel_cli.rs) | Headless CLI (`status`, `check`, `watch`, `exporter`, `space`, `perf`, `smart`, `bench`, `dev`, `tier`, `report`) & console-subsystem Windows companion binary | Read-only except `bench --confirm` (ephemeral unlock) | None | `--confirm` + `EphemeralWriteUnlock` for `bench` |
 
-Frontend views and styles follow the same modular layout: `src/styles/{base,layout,overview,components,surface,performance,recovery-modal,tiering,workspace}.css` (imported in cascade order by [`src/style.css`](../src/style.css)) and `src/views/{helpers,overview,smart,performance,surface,tiering,optimize,recovery}.ts` orchestrated by [`src/main.ts`](../src/main.ts).
+Frontend views and styles follow the same modular layout: `src/styles/{base,layout,overview,components,surface,performance,recovery-modal,tiering,workspace}.css` (imported in cascade order by [`src/style.css`](../src/style.css)) and `src/views/{helpers,overview,smart,performance,surface,tiering,optimize,recovery,history,tools,shell,modals}.ts` orchestrated by [`src/main.ts`](../src/main.ts).
 
 See [`docs/LINUX.md`](LINUX.md) and [`docs/CLI.md`](CLI.md) for Linux desktop compatibility, privilege separation, and CLI contracts.
 
@@ -105,18 +105,18 @@ See [`docs/LINUX.md`](LINUX.md) and [`docs/CLI.md`](CLI.md) for Linux desktop co
 
 | Interface / Binary | Module(s) | Direction & Purpose |
 |---|---|---|
-| `CreateFileW` + `FILE_FLAG_NO_BUFFERING \| FILE_FLAG_OVERLAPPED` + IOCP | `jobs.rs`, `surface_heal.rs` | Unbuffered direct raw LBA read scans and controlled benchmark throughput measurement |
-| `FSCTL_GET_VOLUME_BITMAP` (`0x0009006F`) | `surface_heal.rs`, `tiering.rs` | Queries free cluster spans before locating safe relocation/outer-track destinations |
-| `FSCTL_GET_RETRIEVAL_POINTERS` (`0x00090073`) | `surface_heal.rs`, `tiering.rs` | Maps file cluster extents (`LCN`) without modifying data |
-| `FSCTL_MOVE_FILE` (`0x00090074`) | `surface_heal.rs`, `tiering.rs` | Atomically relocates file clusters off slow/weak regions or onto outer tracks via NTFS |
-| `FSCTL_SET_REPARSE_POINT` (`0x000900A4`) | `tiering.rs` | Creates `IO_REPARSE_TAG_MOUNT_POINT` NTFS Directory Junctions natively (no `mklink` shell) |
-| `IOCTL_DISK_GET_CACHE_INFORMATION` / `IOCTL_DISK_SET_CACHE_INFORMATION` | `optimize.rs` | Reads and updates storage controller write-caching policy (`PhysicalDriveN`) |
-| `SetupDiGetClassDevsW`, `CM_Get_Parent`, `CM_Get_DevNode_PropertyW` | `platform.rs` | Queries PCIe link width & speed properties (`DEVPKEY_PciDevice_*`) read-only |
+| `CreateFileW` + `FILE_FLAG_NO_BUFFERING \| FILE_FLAG_OVERLAPPED` + IOCP | `jobs/`, `surface_heal/` | Unbuffered direct raw LBA read scans and controlled benchmark throughput measurement |
+| `FSCTL_GET_VOLUME_BITMAP` (`0x0009006F`) | `surface_heal/`, `tiering/` | Queries free cluster spans before locating safe relocation/outer-track destinations |
+| `FSCTL_GET_RETRIEVAL_POINTERS` (`0x00090073`) | `surface_heal/`, `tiering/` | Maps file cluster extents (`LCN`) without modifying data |
+| `FSCTL_MOVE_FILE` (`0x00090074`) | `surface_heal/`, `tiering/` | Atomically relocates file clusters off slow/weak regions or onto outer tracks via NTFS |
+| `FSCTL_SET_REPARSE_POINT` (`0x000900A4`) | `tiering/` | Creates `IO_REPARSE_TAG_MOUNT_POINT` NTFS Directory Junctions natively (no `mklink` shell) |
+| `IOCTL_DISK_GET_CACHE_INFORMATION` / `IOCTL_DISK_SET_CACHE_INFORMATION` | `optimize/` | Reads and updates storage controller write-caching policy (`PhysicalDriveN`) |
+| `SetupDiGetClassDevsW`, `CM_Get_Parent`, `CM_Get_DevNode_PropertyW` | `platform/` | Queries PCIe link width & speed properties (`DEVPKEY_PciDevice_*`) read-only |
 | `WinHttp*` (`WinHttpOpen`, `WinHttpConnect`, etc.) | `desktop.rs` | HTTPS release checks at startup when enabled or on demand, plus user-confirmed, SHA-256-verified downloads from allowed GitHub hosts |
-| `smartctl.exe` (`--scan-open`, `-i -H -A`, `-a`, `-t`, `-X`, `-s apm`) | `core.rs`, `platform.rs`, `optimize.rs` | SMART JSON telemetry, log reading, firmware self-test triggers, HDD APM level |
-| `RegSetKeyValueW` (`LongPathsEnabled`) | `optimize.rs` | Enables/disables Win32 >260-character path support with SQLite rollback |
-| `chkdsk.exe /scan`, `defrag.exe /A /O /X /L`, `fsutil.exe`, `powercfg.exe` | `jobs.rs`, `surface_heal.rs`, `tiering.rs`, `optimize.rs` | Invoked strictly via `System32` absolute path + `Command::arg` vectors |
-| `wsl.exe --shutdown` + `diskpart.exe /s` (`compact vdisk`) | `optimize.rs`, `dev_workspace.rs` | Shuts down WSL and compacts validated WSL2 / Docker `ext4.vhdx` / `docker_data.vhdx` virtual disks read-only |
+| `smartctl.exe` (`--scan-open`, `-i -H -A`, `-a`, `-t`, `-X`, `-s apm`) | `core.rs`, `platform/`, `optimize/` | SMART JSON telemetry, log reading, firmware self-test triggers, HDD APM level |
+| `RegSetKeyValueW` (`LongPathsEnabled`) | `optimize/` | Enables/disables Win32 >260-character path support with SQLite rollback |
+| `chkdsk.exe /scan`, `defrag.exe /A /O /X /L`, `fsutil.exe`, `powercfg.exe` | `jobs/`, `surface_heal/`, `tiering/`, `optimize/` | Invoked strictly via `System32` absolute path + `Command::arg` vectors |
+| `wsl.exe --shutdown` + `diskpart.exe /s` (`compact vdisk`) | `optimize/`, `dev_workspace/` | Shuts down WSL and compacts validated WSL2 / Docker `ext4.vhdx` / `docker_data.vhdx` virtual disks read-only |
 
 ---
 

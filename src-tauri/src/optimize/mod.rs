@@ -1,3 +1,10 @@
+//! System and partition-level performance/endurance tuning with SQLite rollback records.
+//!
+//! Organized into focused submodules:
+//! - `types`: validated [`OptimizeRequest`] payloads, target-string parsing, and live disk lookup.
+//! - `helpers`: OS-specific Win32 IOCTL/registry/PowerShell and Linux XDG/sysfs/mount bounds helpers.
+//! - `execute` / `execute_unlocked`: policy-guarded execution with prior-state rollback archival.
+
 use crate::{
     core::{lock, Core},
     platform, process,
