@@ -545,3 +545,66 @@ fn winhttp_post_json(url: &ParsedWebhookUrl, body: &[u8]) -> Result<(), String> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_webhook_url_handles_schemes_ipv6_ports_and_rejects_bad_inputs() {
+        assert!(validate_webhook_url("").is_err());
+        assert!(validate_webhook_url("ftp://example.com").is_err());
+        assert!(validate_webhook_url("https://user:pass@example.com/hook").is_err());
+        assert!(validate_webhook_url("https://[::1]:0/hook").is_err());
+        assert!(validate_webhook_url("https://example.com/hook with space").is_err());
+
+        let v6 = validate_webhook_url("https://[::1]:8443/alerts?v=1#frag").unwrap();
+        assert!(v6.is_https);
+        assert_eq!(v6.host, "[::1]");
+        assert_eq!(v6.port, 8443);
+        assert_eq!(v6.path_and_query, "/alerts?v=1");
+        assert!(v6.is_loopback());
+
+        let def_http = validate_webhook_url("http://127.0.0.1?token=abc").unwrap();
+        assert!(!def_http.is_https);
+        assert_eq!(def_http.port, 80);
+        assert_eq!(def_http.path_and_query, "/?token=abc");
+    }
+
+    #[test]
+    fn webhook_format_and_payload_rendering_cover_generic_discord_and_slack() {
+        assert_eq!(
+            WebhookFormat::parse(" discord ").unwrap(),
+            WebhookFormat::Discord
+        );
+        assert!(WebhookFormat::parse("unknown").is_err());
+
+        let url = validate_webhook_url("https://example.com/hooks/test").unwrap();
+        let note = WatchNotification {
+            kind: NotificationKind::Alert,
+            severity: Severity::Critical,
+            summary: "Drive temp high".into(),
+            drives: vec![DriveAlertSummary {
+                key: "d0".into(),
+                id: "d0".into(),
+                model: "NVMe0".into(),
+                device: "/dev/nvme0n1".into(),
+                kind: "SSD".into(),
+                severity: Severity::Critical,
+                health_percent: Some(98.0),
+                temperature_c: Some(72.0),
+                reasons: vec!["temp>=crit".into()],
+            }],
+        };
+
+        let gen = build_webhook_payload(WebhookFormat::Generic, &note, &url, None).unwrap();
+        assert_eq!(gen["severity"], "critical");
+        assert_eq!(gen["drives"][0]["temperature_c"], 72.0);
+
+        let discord = build_webhook_payload(WebhookFormat::Discord, &note, &url, None).unwrap();
+        assert_eq!(discord["embeds"][0]["color"], 0xE04F5F_u64);
+
+        let slack = build_webhook_payload(WebhookFormat::Slack, &note, &url, None).unwrap();
+        assert_eq!(slack["attachments"][0]["color"], "#e04f5f");
+    }
+}
