@@ -300,3 +300,82 @@ pub fn compute_health_forecast(disk: &Disk, history: &[Value]) -> Value {
         "advice_tr": advice_tr
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::normalise;
+
+    #[test]
+    fn parse_u128_and_counter_deltas_handle_strings_low16_and_resets() {
+        assert_eq!(parse_u128_value(&json!(" 12345 ")), Some(12345));
+        assert_eq!(parse_u128_value(&json!(67890)), Some(67890));
+        assert_eq!(parse_u128_value(&json!(-5)), None);
+
+        let s1 = json!({ "counters": { "5": 0x0002_0003u64, "big": u64::MAX } });
+        let s2 = json!({ "counters": { "5": 0x0001_0008u64, "big": u64::MAX - 4 } });
+        assert_eq!(parse_counter(&s1, "5", true), Some(3));
+        assert_eq!(parse_counter(&s2, "5", true), Some(8));
+        assert_eq!(parse_counter_delta(&s1, &s2, "5", true), Some(5));
+        assert_eq!(parse_counter_delta(&s1, &s2, "big", false), Some(-4));
+    }
+
+    #[test]
+    fn compute_health_forecast_distinguishes_flat_ok_and_degrading_disk() {
+        let ssd = normalise(&json!({
+            "device": { "name": "/dev/nvme0n1", "type": "nvme", "protocol": "NVMe" },
+            "model_name": "Forecast SSD",
+            "smart_status": { "passed": true },
+            "nvme_smart_health_information_log": {
+                "critical_warning": 0,
+                "available_spare": 100,
+                "available_spare_threshold": 10,
+                "percentage_used": 0,
+                "media_errors": 0,
+                "temperature": 38,
+                "data_units_written": 200_000
+            }
+        }));
+        let flat_history = vec![
+            json!({
+                "time": "2026-12-01T00:00:00Z",
+                "health_percent": 100,
+                "temperature_c": 37.0,
+                "written_bytes": "10000000000",
+                "counters": { "media_errors": 0 }
+            }),
+            json!({
+                "time": "2026-12-02T00:00:00Z",
+                "health_percent": 100,
+                "temperature_c": 39.0,
+                "written_bytes": "10000000000",
+                "counters": { "media_errors": 0 }
+            }),
+        ];
+        let flat = compute_health_forecast(&ssd, &flat_history);
+        assert_eq!(flat["ready"], true);
+        assert_eq!(flat["risk_level"], "ok");
+        assert_eq!(flat["temp_avg_7d"], 38.0);
+
+        let degrading_history = vec![
+            json!({
+                "time": "2026-12-01T00:00:00Z",
+                "health_percent": 95,
+                "temperature_c": 45.0,
+                "written_bytes": "10000000000",
+                "counters": { "media_errors": 0, "197": 0 }
+            }),
+            json!({
+                "time": "2026-12-02T00:00:00Z",
+                "health_percent": 94,
+                "temperature_c": 47.0,
+                "written_bytes": "20000000000",
+                "counters": { "media_errors": 2, "197": 1 }
+            }),
+        ];
+        let degrading = compute_health_forecast(&ssd, &degrading_history);
+        assert_eq!(degrading["risk_level"], "critical");
+        assert_eq!(degrading["uncorrectable_delta_7d"], 2);
+        assert_eq!(degrading["pending_delta_7d"], 1);
+    }
+}

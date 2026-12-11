@@ -1,3 +1,12 @@
+//! Canonical drive telemetry model, SMART health scoring, and lifespan forecasting.
+//!
+//! Organizes normalised device snapshots into focused submodules:
+//! - `types`: serializable structs (`Disk`, `Health`, `SmartRow`, `Alert`) and primitive formatters.
+//! - `fields`: ATA/NVMe attribute descriptions and byte-counter extraction helpers.
+//! - `health`: default and strict-mode HDD, SATA SSD, and NVMe endurance/penalty scoring.
+//! - `forecast`: deterministic write-rate, counter-delta, and remaining-lifespan projections.
+//! - `normalise` / `normalise_with_mode`: converts `smartctl -j` or native snapshots into [`Disk`].
+
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 

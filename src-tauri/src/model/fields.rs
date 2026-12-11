@@ -160,3 +160,58 @@ pub(super) fn sata_attr_bytes(s: &Value, id: u64) -> Option<String> {
     };
     raw.checked_mul(unit).map(|v| v.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sata_stat_sectors_multiplies_logical_sectors_by_512() {
+        let snap = json!({
+            "ata_device_statistics": {
+                "pages": [{
+                    "table": [
+                        { "name": "Logical Sectors Written", "value": 1000 },
+                        { "name": "Logical Sectors Read", "value": 250 }
+                    ]
+                }]
+            }
+        });
+        assert_eq!(
+            sata_stat_sectors(&snap, "Logical Sectors Written").as_deref(),
+            Some("512000")
+        );
+        assert_eq!(
+            sata_stat_sectors(&snap, "Logical Sectors Read").as_deref(),
+            Some("128000")
+        );
+        assert_eq!(sata_stat_sectors(&snap, "Missing Metric"), None);
+    }
+
+    #[test]
+    fn sata_attr_bytes_scales_lba_32mib_and_gib_units() {
+        let snap = json!({
+            "ata_smart_attributes": {
+                "table": [
+                    { "id": 241, "name": "Total_LBAs_Written", "raw": { "value": 100 } },
+                    { "id": 242, "name": "Host_Reads_32MiB", "raw": { "value": 2 } },
+                    { "id": 243, "name": "Total_Writes_GiB", "raw": { "value": 3 } },
+                    { "id": 244, "name": "Vendor_Unknown_Unit", "raw": { "value": 9 } }
+                ]
+            }
+        });
+        assert_eq!(sata_attr_bytes(&snap, 241).as_deref(), Some("51200"));
+        assert_eq!(sata_attr_bytes(&snap, 242).as_deref(), Some("67108864"));
+        assert_eq!(sata_attr_bytes(&snap, 243).as_deref(), Some("3221225472"));
+        assert_eq!(sata_attr_bytes(&snap, 244), None);
+    }
+
+    #[test]
+    fn ata_and_nvme_fields_return_known_descriptions_and_safe_fallbacks() {
+        assert_eq!(ata_field(5).0, "Yeniden eşlenen sektör");
+        assert_eq!(ata_field(9999).0, "");
+        assert_eq!(nvme_field("percentage_used").0, "Tüketilen dayanım");
+        assert_eq!(nvme_field("vendor_custom").0, "vendor_custom");
+    }
+}
