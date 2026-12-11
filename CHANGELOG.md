@@ -5,7 +5,19 @@ All notable changes to **SSD Sentinel** are documented in this file.
 ## [Unreleased]
 
 ### Added
-- **Read-Only Parallel Space Breakdown (`src-tauri/src/space_map.rs`, `--cli space`):**
+- **Space Map Size/Category Filters & Native Linux GUI Tab (`src-tauri/src/space_map/`, `cli/`, `native_gui/views/space.rs`):**
+  - Added `--min-size <SIZE>` (supporting plain bytes and `B`/`KB`/`KiB`/`MB`/`MiB`/`GB`/`GiB`/`TB`/`TiB`) and `--category <CAT>` (`source_code`, `archives_images`, `media`, `documents`, `databases_models`, `binaries_packages`, `other`) filtering to `space_map::SpaceScanOptions`, `Core::analyze_space_with_options`, and `--cli space` (`docs/CLI.md`).
+  - Added a dedicated `Space Map` (`Alan Haritası`) tab to the Linux pure-Rust GUI (`src-tauri/src/native_gui/views/space.rs`) with XDG folder picker, size/category filter controls, category breakdown bars, and top directories/files views.
+- **Prometheus Build Metadata Gauge (`src-tauri/src/exporter/metrics.rs`):**
+  - Exposed `ssd_sentinel_build_info{version="..."} 1` on `/metrics`.
+- **Expanded Cross-Platform Test Suite (`src-tauri/src/`, `src-tauri/tests/space_map_cli.rs`, `tests/views.test.ts`):**
+  - Added unit tests across refactored Rust submodules (`media_repair`, `forensics`, `recovery`, `tiering`, `surface_heal`, `dev_workspace`, `nvme_ioctl`, `monitor`, `space_map`, `cli`) and core modules (`optimize`, `paths`, `report`, `surface_triage`, `jobs`, `model`, `store`, `linux_udisks`, `platform_linux`, `cow_fs`, `usb_bridge`, `native_gui/views/space.rs`), plus `tests/views.test.ts` and `src-tauri/tests/space_map_cli.rs`.
+
+### Changed
+- **Backend & Frontend Modularization (`docs/ARCHITECTURE.md`):**
+  - Decomposed large Rust modules into focused submodule directories (`media_repair/`, `forensics/`, `recovery/`, `tiering/`, `surface_heal/`, `dev_workspace/`, `nvme_ioctl/`, `monitor/`, `space_map/`, `exporter/`, `cli/`), split `src/style.css` into ordered `src/styles/*.css` sheets, and extracted frontend renderers from `src/main.ts` into `src/views/*.ts`.
+  - Updated `tools/gen_backend_i18n.mjs` test-block detection and `tools/check_i18n.mjs` recursive `src/**/*.ts` scanning.
+- **Read-Only Parallel Space Breakdown (`src-tauri/src/space_map/`, `--cli space`):**
   - Added strictly read-only multi-threaded directory/file space analyzer & bounded-depth treemap (`--cli space [--path <DIR>] [--depth <N>] [--top <N>] [--same-fs] [--json]` and `Core::analyze_space_breakdown`) reusing `cow_fs::HardlinkTracker` `(dev, ino)` deduplication, mount/Btrfs subvolume boundary checks (`--same-fs`), symlink loop immunity (`symlink_metadata`), top directories/files ranking, and extension/category summaries.
 - **Native Linux NVMe & ATA `ioctl` SMART (`src-tauri/src/nvme_ioctl.rs`):**
   - Added strictly read-only Linux `NVME_IOCTL_ADMIN_CMD` (NVMe SMART/Health Log Page `0x02`, Error Info `0x01`, Self-Test `0x06`, Identify Controller/Namespace) and `SG_IO` (`0x2285`) ATA PASS-THROUGH(16) (`SMART READ DATA` `0xD0`, `SMART READ THRESHOLDS` `0xD1`, `SMART RETURN STATUS` `0xDA`, `IDENTIFY DEVICE` `0xEC`) telemetry with 512-byte ATA checksum validation, strict `/dev/nvme*n*` / `/dev/sd*` + `S_IFBLK` checks in `linux_priv.rs`, and automatic fallback to `smartctl` / `usb_bridge` for USB bridges, RAID controllers, `ENOTTY`/`EINVAL`, and unprivileged sessions (`EACCES`/`EPERM`).
