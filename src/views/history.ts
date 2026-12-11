@@ -14,7 +14,7 @@ export interface HistoryViewProps {
 export function historyView(props: HistoryViewProps): string {
   const { disk: d, state, history, events } = props;
   const lang = getLang();
-  return `${heading(d, L("ZAMAN İÇİNDE", "OVER TIME", lang), L("Disk geçmişi ve olaylar", "Drive history &amp; events", lang), L("İlk gözlem başlangıç değeridir. Sonraki sayaç artışları ayrıca işaretlenir.", "Initial readings set the baseline; subsequent counter changes are logged as events.", lang), "", state?.updated_at)}
+  return `${heading(d, L("ZAMAN İÇİNDE", "OVER TIME", lang), L("Disk geçmişi ve olaylar", "Drive history & events", lang), L("İlk gözlem başlangıç değeridir. Sonraki sayaç artışları ayrıca işaretlenir.", "Initial readings set the baseline; subsequent counter changes are logged as events.", lang), "", state?.updated_at)}
     <div class="two-columns"><article class="card"><div class="section-title"><div><h2>${L("Sağlık / dayanım", "Health / endurance", lang)}</h2><p>${L("Gerçek yerel ölçümler", "Local recorded samples", lang)}</p></div>${pill(`${history.length} ${L("ölçüm", "samples", lang)}`)}</div>${chart(
       history.map((h) => h.health_percent),
       "var(--accent)",

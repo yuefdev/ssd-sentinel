@@ -12,11 +12,15 @@ import {
   pill,
   writeDisabledReasonFor,
 } from "../src/views/helpers.ts";
+import { historyView } from "../src/views/history.ts";
+import { describeOptimization, optimizeApiFor, renderDryRunBox } from "../src/views/modals.ts";
 import { overviewView } from "../src/views/overview.ts";
 import { activeRecoveryTab, recoveryScanDetails } from "../src/views/recovery.ts";
+import { header, navigation } from "../src/views/shell.ts";
 import { smartView } from "../src/views/smart.ts";
 import { mergedTierMoves, smartTierResultBanner } from "../src/views/tiering.ts";
-import type { AppState, Disk, Job, TierMoveRecord } from "../src/types.ts";
+import { quickOpenCard, toolsView } from "../src/views/tools.ts";
+import type { AppState, Disk, Event, History, Job, TierMoveRecord } from "../src/types.ts";
 
 function sampleDisk(): Disk {
   return {
@@ -228,4 +232,214 @@ test("overviewView and smartView render localized HTML with XSS escaping", () =>
   const ovTr = overviewView({ disk: d, state: st, history: [], healthForecast: null });
   assert.ok(ovTr.includes("KALAN DAYANIM"));
   assert.ok(ovTr.includes("96<small>%</small>"));
+});
+
+test("historyView renders samples, charts, and events with escaping", () => {
+  const d = sampleDisk();
+  const st = sampleState();
+  const history: History[] = [
+    {
+      time: "2026-12-10T09:00:00Z",
+      health_percent: 97,
+      temperature_c: 38,
+      power_on_hours: 120,
+      host_writes_bytes: 1000,
+    },
+    {
+      time: "2026-12-10T10:00:00Z",
+      health_percent: 96,
+      temperature_c: 41,
+      power_on_hours: 121,
+      host_writes_bytes: 2000,
+    },
+  ];
+  const events: Event[] = [
+    {
+      id: 1,
+      time: "2026-12-10T10:00:00Z",
+      level: "warning",
+      code: "TEMP_<script>xss</script>",
+      message: "Sıcaklık yüksek: 41 °C",
+    },
+  ];
+
+  setLang("en");
+  const htmlEn = historyView({ disk: d, state: st, history, events });
+  assert.ok(htmlEn.includes("Drive history &amp; events"));
+  assert.ok(htmlEn.includes("2 samples"));
+  assert.ok(htmlEn.includes('class="line-chart"'));
+  assert.ok(htmlEn.includes("TEMP_&lt;script&gt;xss&lt;/script&gt;"));
+  assert.ok(!htmlEn.includes("<script>xss</script>"));
+
+  const emptyEn = historyView({ disk: d, state: st, history: [], events: [] });
+  assert.ok(emptyEn.includes("No events recorded yet"));
+  assert.ok(emptyEn.includes("No measurements yet"));
+
+  setLang("tr");
+  const htmlTr = historyView({ disk: d, state: st, history, events });
+  assert.ok(htmlTr.includes("2 ölçüm"));
+  assert.ok(htmlTr.includes("Olay günlüğü"));
+});
+
+test("toolsView and quickOpenCard reflect platform, update status, and write guard", () => {
+  const d = sampleDisk();
+  const winState = sampleState({ platform: "windows", read_only_guard: true });
+  const linuxState = sampleState({ platform: "linux", read_only_guard: false });
+
+  setLang("en");
+  assert.equal(
+    quickOpenCard({
+      state: linuxState,
+      quickOpenPending: false,
+      lastPrepared: null,
+      autoPrep: null,
+      autoPrepPending: false,
+    }),
+    "",
+  );
+
+  const toolsWin = toolsView({
+    disk: d,
+    state: winState,
+    pending: false,
+    quickOpenPending: false,
+    lastPrepared: { files: 3, bytes: 4096, skipped: 1, unavailable: 0 },
+    autoPrep: {
+      enabled: true,
+      autoSelect: true,
+      status: { reason: "prepared", app: "Code.exe", bytes: 2048 },
+    },
+    autoPrepPending: false,
+    portableEdition: true,
+    updateStatus: {
+      status: "update_available",
+      current: "1.12.1",
+      latest: "1.13.0",
+      download_url: "https://example.invalid/app.zip",
+      asset_name: "ssd-sentinel.zip",
+      asset_size: 1024 * 1024,
+      url: "https://example.invalid/release",
+      notes: "Bugfix <script>alert(2)</script> notes",
+      message: "Yeni sürüm",
+    },
+  });
+  assert.ok(toolsWin.includes('id="hdd-quick-open"'));
+  assert.ok(toolsWin.includes("Files prepared: 3"));
+  assert.ok(toolsWin.includes("Download Portable .zip (SHA-256)"));
+  assert.ok(toolsWin.includes('id="write-guard-setting" checked'));
+  assert.ok(!toolsWin.includes("<script>alert(2)</script>"));
+  assert.ok(toolsWin.includes("Bugfix &lt;script&gt;alert(2)&lt;/script&gt; notes"));
+
+  const toolsLinux = toolsView({
+    disk: d,
+    state: linuxState,
+    pending: false,
+    quickOpenPending: false,
+    lastPrepared: null,
+    autoPrep: null,
+    autoPrepPending: false,
+    portableEdition: false,
+    updateStatus: null,
+  });
+  assert.ok(!toolsLinux.includes('id="hdd-quick-open"'));
+  assert.ok(!toolsLinux.includes("update-panel"));
+  setLang("tr");
+});
+
+test("navigation and header render props cleanly without DOM globals", () => {
+  const d = sampleDisk();
+  const events: Event[] = [
+    { id: 1, time: "2026-12-10T10:00:00Z", level: "info", code: "SCAN", message: "ok" },
+    { id: 2, time: "2026-12-10T10:01:00Z", level: "warning", code: "TEMP", message: "warm" },
+  ];
+
+  setLang("en");
+  const lockedState = sampleState({ read_only_guard: true });
+  const navDark = navigation({
+    state: lockedState,
+    page: "history",
+    selected: d.id,
+    events,
+    brandLogoUrl: "data:image/svg+xml;utf8,<svg></svg>",
+    isDark: true,
+  });
+  assert.ok(navDark.includes('<span class="nav-count">1</span>'));
+  assert.ok(navDark.includes("Light theme"));
+  assert.ok(navDark.includes('data-disk="nvme-1"'));
+
+  const navLight = navigation({
+    state: lockedState,
+    page: "overview",
+    selected: d.id,
+    events: [],
+    brandLogoUrl: "/sentinel.svg",
+    isDark: false,
+  });
+  assert.ok(navLight.includes("Dark theme"));
+  assert.ok(!navLight.includes("nav-count"));
+
+  const hdrLocked = header({
+    state: lockedState,
+    disk: d,
+    page: "tools",
+    pending: false,
+  });
+  assert.ok(hdrLocked.includes("Tools &amp; Settings"));
+  assert.ok(hdrLocked.includes("Read-Only"));
+  assert.ok(hdrLocked.includes("Live monitoring"));
+
+  const hdrUnlocked = header({
+    state: sampleState({ read_only_guard: false, admin: false }),
+    disk: d,
+    page: "recovery",
+    pending: false,
+  });
+  assert.ok(hdrUnlocked.includes("Write Unlocked"));
+  assert.ok(hdrUnlocked.includes("Run as Admin"));
+  assert.ok(hdrUnlocked.includes("toolbar-recovery-btn toggled"));
+  setLang("tr");
+});
+
+test("modals renderDryRunBox, describeOptimization, and optimizeApiFor", () => {
+  setLang("en");
+  assert.equal(renderDryRunBox(undefined), "");
+
+  const ro = renderDryRunBox({
+    mode: "read_only",
+    target: "C:<img onerror=alert(1)>",
+    apis: "DeviceIoControl",
+    rollback: "No writes",
+    steps: ["Step <1>"],
+  });
+  assert.ok(ro.includes("Read-Only · 0 Writes"));
+  assert.ok(ro.includes("&lt;img onerror=alert(1)&gt;"));
+  assert.ok(ro.includes("&lt;1&gt;"));
+
+  const mut = renderDryRunBox({
+    mode: "mutating",
+    target: "C:",
+    apis: optimizeApiFor("compact_wsl_vhdx"),
+    writeBudget: "0 B net write",
+    rollback: "SQLite",
+    confirmationToken: "optimize:compact_wsl_vhdx:C",
+  });
+  assert.ok(mut.includes("Dry-Run Impact Preview"));
+  assert.ok(mut.includes("diskpart compact vdisk") || mut.includes("compact vdisk"));
+  assert.ok(mut.includes("optimize:compact_wsl_vhdx:C"));
+
+  const [wcTitle, wcBody] = describeOptimization("write_cache", "0:C", "rollback");
+  assert.equal(wcTitle, "Revert hardware write cache?");
+  assert.ok(wcBody.includes("Win32 IOCTL"));
+
+  const [opTitle, opBody] = describeOptimization("apply_op", "0:D", "10");
+  assert.equal(opTitle, "Reserve 10% SSD Over-Provisioning?");
+  assert.ok(opBody.includes("volume D:"));
+
+  assert.equal(optimizeApiFor("write_cache"), "IOCTL_DISK_GET/SET_CACHE_INFORMATION");
+  assert.equal(optimizeApiFor("long_paths"), "RegSetKeyValueW (HKLM\\...\\FileSystem\\LongPathsEnabled)");
+  assert.equal(optimizeApiFor("custom_unknown"), "custom_unknown");
+
+  setLang("tr");
+  const [trTitle] = describeOptimization("write_cache", "0:C", "enable");
+  assert.equal(trTitle, "Donanım yazma önbelleğini etkinleştir?");
 });
