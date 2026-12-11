@@ -1,5 +1,27 @@
 use super::SpaceBreakdownReport;
 
+pub const VALID_CATEGORIES: &[&str] = &[
+    "source_code",
+    "archives_images",
+    "media",
+    "documents",
+    "databases_models",
+    "binaries_packages",
+    "other",
+];
+
+pub fn normalize_category_filter(raw: &str) -> Result<String, String> {
+    let norm = raw.trim().to_ascii_lowercase();
+    if VALID_CATEGORIES.contains(&norm.as_str()) {
+        Ok(norm)
+    } else {
+        Err(format!(
+            "Invalid category '{raw}'. Valid categories: {}",
+            VALID_CATEGORIES.join(", ")
+        ))
+    }
+}
+
 pub fn classify_extension(ext: &str) -> &'static str {
     match ext {
         "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "c" | "cc" | "cpp"
@@ -118,6 +140,8 @@ mod tests {
             same_filesystem: true,
             max_depth: 3,
             top_limit: 5,
+            min_file_bytes: None,
+            category_filter: None,
             total_bytes: 2048,
             deduplicated_bytes: 2048,
             apparent_bytes: 4096,
@@ -171,5 +195,17 @@ mod tests {
         assert!(rendered.contains("Top Directories:"));
         assert!(rendered.contains("Top Files:"));
         assert!(rendered.contains("Categories:"));
+    }
+
+    #[test]
+    fn normalize_category_filter_accepts_case_insensitive_and_rejects_unknown() {
+        assert_eq!(normalize_category_filter("  Media ").unwrap(), "media");
+        assert_eq!(
+            normalize_category_filter("SOURCE_CODE").unwrap(),
+            "source_code"
+        );
+        let err = normalize_category_filter("unknown_bucket").unwrap_err();
+        assert!(err.contains("Invalid category"));
+        assert!(err.contains("source_code"));
     }
 }

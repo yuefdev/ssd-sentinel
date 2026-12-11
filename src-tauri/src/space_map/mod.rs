@@ -11,7 +11,10 @@
 
 mod format;
 
-pub use format::{classify_extension, format_human_bytes, format_text_report};
+pub use format::{
+    classify_extension, format_human_bytes, format_text_report, normalize_category_filter,
+    VALID_CATEGORIES,
+};
 
 use crate::cow_fs::{self, FileLinkInfo, HardlinkTracker};
 use serde::{Deserialize, Serialize};
@@ -29,6 +32,8 @@ pub struct SpaceScanOptions {
     pub top_limit: usize,
     pub same_filesystem: bool,
     pub workers: usize,
+    pub min_file_bytes: Option<u64>,
+    pub category_filter: Option<String>,
 }
 
 impl Default for SpaceScanOptions {
@@ -39,6 +44,8 @@ impl Default for SpaceScanOptions {
             top_limit: 15,
             same_filesystem: false,
             workers,
+            min_file_bytes: None,
+            category_filter: None,
         }
     }
 }
@@ -88,6 +95,10 @@ pub struct SpaceBreakdownReport {
     pub same_filesystem: bool,
     pub max_depth: usize,
     pub top_limit: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_file_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_filter: Option<String>,
     pub total_bytes: u64,
     pub deduplicated_bytes: u64,
     pub apparent_bytes: u64,
@@ -275,6 +286,16 @@ pub fn analyze_space(
     if options.top_limit == 0 {
         return Err("--top must be >= 1".into());
     }
+    let normalized_category = match options
+        .category_filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(normalize_category_filter(raw)?),
+        None => None,
+    };
+    let has_filters = options.min_file_bytes.is_some() || normalized_category.is_some();
 
     let root_meta = std::fs::metadata(root)
         .map_err(|e| format!("Failed to inspect {}: {e}", root.display()))?;
@@ -506,6 +527,16 @@ pub fn analyze_space(
         b.files.sort_by(|a, b| a.name.cmp(&b.name));
         let file_depth = b.depth.saturating_add(1);
         for f in &b.files {
+            if options.min_file_bytes.is_some_and(|min| f.len < min) {
+                continue;
+            }
+            let category = classify_extension(&f.extension);
+            if normalized_category
+                .as_deref()
+                .is_some_and(|want| category != want)
+            {
+                continue;
+            }
             let unique_before = tracker.unique_files;
             let unique_added = tracker.record_links(f.len, f.links);
             let unique_file_inc = tracker.unique_files.saturating_sub(unique_before);
@@ -525,7 +556,6 @@ pub fn analyze_space(
             ext_entry.bytes = ext_entry.bytes.saturating_add(unique_added);
             ext_entry.file_count = ext_entry.file_count.saturating_add(unique_file_inc);
 
-            let category = classify_extension(&f.extension);
             let cat_entry = cat_map.entry(category).or_default();
             cat_entry.apparent_bytes = cat_entry.apparent_bytes.saturating_add(f.len);
             cat_entry.bytes = cat_entry.bytes.saturating_add(unique_added);
@@ -548,7 +578,7 @@ pub fn analyze_space(
 
     let mut top_dirs: Vec<TopEntry> = dirs
         .iter()
-        .filter(|(k, d)| !k.is_empty() && d.depth >= 1)
+        .filter(|(k, d)| !k.is_empty() && d.depth >= 1 && (!has_filters || d.file_entries > 0))
         .map(|(_, d)| TopEntry {
             path: d.abs_path.to_string_lossy().into_owned(),
             name: d.name.clone(),
@@ -643,6 +673,8 @@ pub fn analyze_space(
         same_filesystem: options.same_filesystem,
         max_depth: options.max_depth,
         top_limit: options.top_limit,
+        min_file_bytes: options.min_file_bytes,
+        category_filter: normalized_category,
         total_bytes: tracker.unique_bytes,
         deduplicated_bytes: tracker.unique_bytes,
         apparent_bytes: tracker.apparent_bytes,
@@ -752,6 +784,7 @@ mod tests {
                 top_limit: 2,
                 same_filesystem: false,
                 workers: 2,
+                ..Default::default()
             },
         )
         .expect("depth=1 scan succeeds");
@@ -790,6 +823,7 @@ mod tests {
                 top_limit: 10,
                 same_filesystem: false,
                 workers: 4,
+                ..Default::default()
             },
         )
         .expect("depth=3 scan succeeds");
@@ -827,6 +861,7 @@ mod tests {
                 top_limit: 5,
                 same_filesystem: true,
                 workers: 4,
+                ..Default::default()
             },
         )
         .expect("symlink loop must never hang");
@@ -925,5 +960,73 @@ mod tests {
         assert_eq!(val["top_dirs"][0]["name"], "media");
         assert_eq!(val["categories"].as_array().unwrap().len(), 2);
         core.shutdown();
+    }
+
+    #[test]
+    fn space_breakdown_filters_by_min_size_and_category() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src_dir = root.join("src");
+        let media_dir = root.join("media");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&media_dir).unwrap();
+        std::fs::write(src_dir.join("small.rs"), vec![1u8; 512]).unwrap();
+        std::fs::write(src_dir.join("large.rs"), vec![2u8; 4096]).unwrap();
+        std::fs::write(media_dir.join("thumb.png"), vec![3u8; 512]).unwrap();
+        std::fs::write(media_dir.join("clip.mp4"), vec![4u8; 8192]).unwrap();
+
+        let big_only = analyze_space(
+            root,
+            SpaceScanOptions {
+                min_file_bytes: Some(2048),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(big_only.file_count, 2);
+        assert_eq!(big_only.deduplicated_bytes, 4096 + 8192);
+        assert_eq!(big_only.min_file_bytes, Some(2048));
+        assert!(big_only.category_filter.is_none());
+
+        let media_big = analyze_space(
+            root,
+            SpaceScanOptions {
+                min_file_bytes: Some(2048),
+                category_filter: Some(" MEDIA ".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(media_big.file_count, 1);
+        assert_eq!(media_big.deduplicated_bytes, 8192);
+        assert_eq!(media_big.category_filter.as_deref(), Some("media"));
+        assert_eq!(media_big.top_files.len(), 1);
+        assert_eq!(media_big.top_files[0].name, "clip.mp4");
+        assert_eq!(media_big.top_dirs.len(), 1);
+        assert_eq!(media_big.top_dirs[0].name, "media");
+
+        let empty_filtered = analyze_space(
+            root,
+            SpaceScanOptions {
+                min_file_bytes: Some(1_000_000),
+                category_filter: Some("source_code".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(empty_filtered.file_count, 0);
+        assert_eq!(empty_filtered.deduplicated_bytes, 0);
+        assert!(empty_filtered.top_dirs.is_empty());
+        assert!(empty_filtered.top_files.is_empty());
+
+        let err = analyze_space(
+            root,
+            SpaceScanOptions {
+                category_filter: Some("nonexistent".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("Invalid category"));
     }
 }
