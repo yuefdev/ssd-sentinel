@@ -187,7 +187,7 @@ pub fn validate_target(
 }
 
 pub(crate) struct OwnedArea {
-    directory: PathBuf,
+    pub(super) directory: PathBuf,
     pub(crate) path: PathBuf,
     directory_identity: same_file::Handle,
     file_identity: Option<same_file::Handle>,
