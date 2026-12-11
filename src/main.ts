@@ -15,7 +15,6 @@ import {
   getLang,
   setLang,
   translateBackendError,
-  translateEventMessage,
   translateJobPhase,
   translateRecoveryText,
   translateDiskType,
@@ -57,7 +56,6 @@ import {
   autoSurfaceMibFor,
   blockStatus,
   button,
-  chart,
   date,
   durationText,
   empty,
@@ -74,6 +72,7 @@ import {
   writeDisabledReasonFor,
 } from "./views/helpers";
 import { overviewView } from "./views/overview";
+import { historyView } from "./views/history";
 import { optimizeView, type OpBounds } from "./views/optimize";
 import { performanceView } from "./views/performance";
 import {
@@ -299,21 +298,6 @@ const activeRecoveryTab = (job: Job | null): RecoveryTab =>
 
 
 
-function historyView(d: Disk): string {
-  const lang = getLang();
-  return `${heading(d, L("ZAMAN İÇİNDE", "OVER TIME", lang), L("Disk geçmişi ve olaylar", "Drive history &amp; events", lang), L("İlk gözlem başlangıç değeridir. Sonraki sayaç artışları ayrıca işaretlenir.", "Initial readings set the baseline; subsequent counter changes are logged as events.", lang))}
-    <div class="two-columns"><article class="card"><div class="section-title"><div><h2>${L("Sağlık / dayanım", "Health / endurance", lang)}</h2><p>${L("Gerçek yerel ölçümler", "Local recorded samples", lang)}</p></div>${pill(`${history.length} ${L("ölçüm", "samples", lang)}`)}</div>${chart(
-      history.map((h) => h.health_percent),
-      "var(--accent)",
-      L("Sağlık yüzdesi geçmişi", "Health percentage history", lang),
-    )}<div class="chart-footer"><span>${date(history[0]?.time)}</span><span>${date(history.at(-1)?.time)}</span></div></article><article class="card"><div class="section-title"><div><h2>${L("Sıcaklık", "Temperature", lang)}</h2><p>${L("Aygıtın bildirdiği değerler", "Vendor sensor history", lang)}</p></div>${pill("°C")}</div>${chart(
-      history.map((h) => h.temperature_c),
-      "var(--blue)",
-      L("Sıcaklık geçmişi", "Temperature history", lang),
-    )}<div class="chart-footer"><span>${history.length < 2 ? L("Eğilim için daha fazla örnek gerekli", "Collect more samples for trends", lang) : L("Kaydedilmiş ölçüm zamanları", "Recorded sample timestamps", lang)}</span></div></article></div>
-    <article class="card event-card"><div class="section-title"><div><h2>${L("Olay günlüğü", "Event log", lang)}</h2><p>${L("Son 200 olay", "Latest 200 events", lang)} · ${state?.source === "replay" ? L("kayıt kaynağı", "snapshot replay", lang) : L("canlı kaynak", "live telemetry", lang)}</p></div><span class="small-count">${events.length}</span></div>${events.length ? events.map((ev) => `<div class="event-row"><span class="event-icon ${ev.level}">${icon(ev.level === "info" ? "info" : "alert")}</span><div><strong>${e(translateEventMessage(ev, lang))}</strong><small>${e(ev.code)}</small></div><time>${date(ev.time)}</time></div>`).join("") : empty(L("Henüz yeni bir olay yok", "No events recorded yet", lang), L("İlk okuma geçmiş sayacınızı başlangıç kabul eder; eski hatalar yeni olay olarak bildirilmez.", "First scan captures your baseline counters; only new threshold changes appear here.", lang), "history")}</article>`;
-}
-
 let quickOpenPending = false;
 type PrepareResult = { files: number; bytes: number; skipped: number; unavailable: number };
 let lastPrepared: PrepareResult | null = null;
@@ -536,7 +520,7 @@ function render() {
               recoveryTabManual = false;
             },
           }),
-        history: historyView,
+        history: (d: Disk) => historyView({ disk: d, state, history, events }),
         tools: toolsView,
       }[page](d)
     : empty(
