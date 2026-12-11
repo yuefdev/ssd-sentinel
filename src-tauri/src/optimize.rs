@@ -1776,18 +1776,27 @@ mod tests {
     #[test]
     fn validate_letter_and_split_target_enforce_syntax() {
         assert!(validate_letter("C", true).is_ok());
-        assert!(validate_letter("/mnt/nvme", true).is_ok());
         assert!(validate_letter("", true).is_err());
         assert!(validate_letter("C;calc", false).is_err());
 
         assert_eq!(split_target("disk-1:D", true).unwrap(), ("disk-1", "D"));
-        assert_eq!(
-            split_target("nvme0:/data", false).unwrap(),
-            ("nvme0", "/data")
-        );
         assert!(split_target("disk-1", true).is_err());
         assert!(split_target(":C", true).is_err());
         assert!(split_target("disk-1:..", true).is_err());
+
+        #[cfg(not(windows))]
+        {
+            assert!(validate_letter("/mnt/nvme", true).is_ok());
+            assert_eq!(
+                split_target("nvme0:/data", false).unwrap(),
+                ("nvme0", "/data")
+            );
+        }
+        #[cfg(windows)]
+        {
+            assert!(validate_letter("/mnt/nvme", true).is_err());
+            assert!(split_target("nvme0:/data", false).is_err());
+        }
     }
 
     #[test]
