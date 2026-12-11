@@ -9,14 +9,14 @@
 ```mermaid
 flowchart TB
     subgraph UI["Desktop Shells & Headless CLI"]
-        TS["Windows: WebView2 Sandbox (src/main.ts + ui.ts + i18n.ts)"]
+        TS["Windows: WebView2 Sandbox (src/main.ts + views/*.ts + styles/*.css + ui.ts + i18n.ts)"]
         Egui["Linux: Pure-Rust Native GUI (src-tauri/src/native_gui/)"]
         CLI["Cross-Platform CLI: ssd-sentinel --cli / ssd-sentinel-cli"]
     end
 
     subgraph IPC["IPC & Dispatch Layer"]
         Cmd["Tauri 2 IPC Bridge (desktop.rs) + Tray + WinHTTP Updater"]
-        CLIDispatch["Headless CLI Dispatcher (cli.rs) + EphemeralWriteUnlock"]
+        CLIDispatch["Headless CLI Dispatcher (cli/) + EphemeralWriteUnlock"]
     end
 
     subgraph Core["Rust Safety & Execution Core (src-tauri/src/core.rs)"]
@@ -27,13 +27,13 @@ flowchart TB
     end
 
     subgraph Engines["Specialized Storage Engines"]
-        RO["Read-Only: model.rs, forensics.rs, recovery.rs, media_repair.rs, surface_triage.rs"]
-        RW["Guarded Mutating: jobs.rs (IOCP / io_uring), surface_heal.rs, tiering.rs, optimize.rs"]
+        RO["Read-Only: model.rs, forensics/, recovery/, media_repair/, space_map/, surface_triage.rs"]
+        RW["Guarded Mutating: jobs.rs (IOCP / io_uring), surface_heal/, tiering/, dev_workspace/, optimize.rs"]
     end
 
     subgraph OS["OS Storage Stacks & Tooling"]
         Win32["Windows: Win32 File/Device I/O, IOCTL/FSCTL, System32 Tools, Bundled smartctl.exe"]
-        Linux["Linux: io_uring/O_DIRECT (io_linux.rs), NVMe/ATA ioctl SMART (nvme_ioctl.rs), UDisks2 (linux_udisks.rs), pkexec --privileged-helper (linux_priv.rs), sysfs/procfs"]
+        Linux["Linux: io_uring/O_DIRECT (io_linux.rs), NVMe/ATA ioctl SMART (nvme_ioctl/), UDisks2 (linux_udisks.rs), pkexec --privileged-helper (linux_priv.rs), sysfs/procfs"]
     end
 
     TS -->|"invoke() + token"| Cmd
@@ -74,24 +74,28 @@ flowchart TB
 | [`i18n.rs`](../src-tauri/src/i18n.rs) | `pick(en, tr, en_str)`: the single place the Rust core chooses between Turkish and English text (used by `Core::t`, `phase_bi`, errors, notifications, HTML report) | None | None | No |
 | [`report.rs`](../src-tauri/src/report.rs) | JSON / HTML diagnostic export & serial/WWN redaction | User-picked path | None | No |
 | [`surface_triage.rs`](../src-tauri/src/surface_triage.rs) | Deterministic adaptive latency baseline & repair planning (zero AI/ML) | None (pure math/rules) | None | No |
-| [`forensics.rs`](../src-tauri/src/forensics.rs) | `$UsnJrnl`, `$I30` slack, Prefetch, ShimCache, UserAssist, VSS parsing | **Strictly Read-Only** | None | No |
-| [`recovery.rs`](../src-tauri/src/recovery.rs) | `$MFT` / Recycle Bin / VSS / header carving, external restoration | Read-only source; writes only to user-picked dest | None | No |
-| [`media_repair.rs`](../src-tauri/src/media_repair.rs) | In-memory JPEG/PNG/GIF/BMP/MP4/MKV structural repair | Memory buffers only | None | No |
+| [`forensics/`](../src-tauri/src/forensics/mod.rs) | `$UsnJrnl`, `$I30` slack, Prefetch, ShimCache, UserAssist, VSS, Linux trash/snapshots parsing | **Strictly Read-Only** | None | No |
+| [`recovery/`](../src-tauri/src/recovery/mod.rs) | `$MFT` / Recycle Bin / VSS / header carving, external restoration (`sha256` verified) | Read-only source; writes only to user-picked dest | None | No |
+| [`media_repair/`](../src-tauri/src/media_repair/mod.rs) | In-memory JPEG/PNG/GIF/BMP/WEBP/MP4/AVI/MKV/WAV structural repair | Memory buffers only | None | No |
 | [`jobs.rs`](../src-tauri/src/jobs.rs) | Win32 IOCP Direct-I/O benchmark, file read/write surface checks | Temp payload on target volume | None | **Yes** (except `defrag /A`) |
-| [`surface_heal.rs`](../src-tauri/src/surface_heal.rs) | Raw LBA 200-zone scan, 4K sector micro-probe, pinpoint relocation, quarantine | `physical_scan`: Read-only; repair/isolate: Mutating | None | **Yes** for repair/isolate |
-| [`tiering.rs`](../src-tauri/src/tiering.rs) | Hot/cold candidate scoring, SHA-256 relocation, `FSCTL_SET_REPARSE_POINT` junctions | Analysis: Read-only; relocate/rollback/tier job: Mutating | None | **Yes** for relocate/rollback/tier jobs |
+| [`surface_heal/`](../src-tauri/src/surface_heal/mod.rs) | Raw LBA 200-zone scan, 4K sector micro-probe, pinpoint relocation, quarantine | `physical_scan`: Read-only; repair/isolate: Mutating | None | **Yes** for repair/isolate |
+| [`tiering/`](../src-tauri/src/tiering/mod.rs) | Hot/cold candidate scoring, SHA-256 relocation, NTFS junctions / POSIX symlinks | Analysis: Read-only; relocate/rollback/tier job: Mutating | None | **Yes** for relocate/rollback/tier jobs |
 | [`cow_fs.rs`](../src-tauri/src/cow_fs.rs) | Hardlink `(dev, ino)` deduplication, Btrfs subvolume boundary detection (`statfs` / `ino == 256`), and Linux `FICLONE` reflink awareness | **Strictly Read-Only** (`try_ficlone` opt-in helper) | None | No |
-| [`dev_workspace.rs`](../src-tauri/src/dev_workspace.rs) | Developer project artifact radar, AI model/package cache & WSL/Docker VHDX discovery, allowlisted safe cleaning | Analysis: Read-only; `clean_dev_artifact`: Mutating | None | **Yes** for `clean_dev_artifact` |
-| [`space_map.rs`](../src-tauri/src/space_map.rs) | Parallel read-only space breakdown, treemap (`--depth`/`--top`/`--same-fs`), `cow_fs` hardlink deduplication, and extension/category summaries | **Strictly Read-Only** (`symlink_metadata` + `read_dir`) | None | No |
+| [`dev_workspace/`](../src-tauri/src/dev_workspace/mod.rs) | Developer project artifact radar, AI model/package cache & WSL/Docker VHDX discovery, allowlisted safe cleaning | Analysis: Read-only; `clean_dev_artifact`: Mutating | None | **Yes** for `clean_dev_artifact` |
+| [`space_map/`](../src-tauri/src/space_map/mod.rs) | Parallel read-only space breakdown, treemap (`--depth`/`--top`/`--min-size`/`--category`/`--same-fs`), `cow_fs` hardlink deduplication, and extension/category summaries | **Strictly Read-Only** (`symlink_metadata` + `read_dir`) | None | No |
 | [`usb_bridge.rs`](../src-tauri/src/usb_bridge.rs) | Ordered USB-SATA/USB-NVMe `smartctl -d` bridge probing (`sat` .. `usbsunplus`) with SQLite cache & invalidation | Read-only SMART probe | None | No |
 | [`optimize.rs`](../src-tauri/src/optimize.rs) | Write cache IOCTL, TRIM/`fstrim.timer`, PCIe ASPM, hibernation/`vm.swappiness`, `io_scheduler`, OP shrink/extend, `long_paths`, `ntfs_8dot3`, `compact_wsl_vhdx` | `query_op_bounds`: Read-only; mutations: Mutating | None | **Yes** (except `query_op_bounds`, `autostart`) |
 | [`platform_linux.rs`](../src-tauri/src/platform_linux.rs) | `/sys/block`, `/sys/class/nvme`, `/proc/self/mountinfo`, `/proc/diskstats`, `FS_IOC_FIEMAP`, `FITRIM` | Read-only hardware telemetry (`fstrim` gated) | None | Only `FITRIM` |
-| [`nvme_ioctl.rs`](../src-tauri/src/nvme_ioctl.rs) | Native Linux `NVME_IOCTL_ADMIN_CMD` & `SG_IO` (`0x2285`) ATA PASS-THROUGH(16) SMART parsers + `S_IFBLK`-verified `ioctl` runner with `smartctl` fallback | **Strictly Read-Only** (`O_RDONLY`) | None | No (uses Polkit helper only if elevated) |
+| [`nvme_ioctl/`](../src-tauri/src/nvme_ioctl/mod.rs) | Native Linux `NVME_IOCTL_ADMIN_CMD` & `SG_IO` (`0x2285`) ATA PASS-THROUGH(16) SMART parsers + `S_IFBLK`-verified `ioctl` runner with `smartctl` fallback | **Strictly Read-Only** (`O_RDONLY`) | None | No (uses Polkit helper only if elevated) |
 | [`linux_udisks.rs`](../src-tauri/src/linux_udisks.rs) | Pure-Rust `zbus` D-Bus `org.freedesktop.UDisks2` SMART telemetry | Read-only D-Bus query | None | No |
 | [`linux_priv.rs`](../src-tauri/src/linux_priv.rs) | On-demand `pkexec ssd-sentinel --privileged-helper` stdio JSON-RPC helper (`S_IFBLK` / path allowlists, native `ioctl`s) | Scoped privileged block/sysfs/tool ops | None | Enforced by core & helper allowlist |
 | [`io_linux.rs`](../src-tauri/src/io_linux.rs) | Asynchronous `io_uring` + 4K-aligned `O_DIRECT` benchmark engine with `pread`/`pwrite` fallback | Temp benchmark payload | None | **Yes** |
-| [`native_gui/`](../src-tauri/src/native_gui/mod.rs) | Pure-Rust Linux desktop shell (`eframe`/`egui`), XDG Portal pickers/theme, `zbus` StatusNotifierItem tray, `ureq` updater | Config/SQLite + user-clicked updates | User-clicked GitHub HTTPS | Enforces guard & Dry-Run modal |
-| [`cli.rs`](../src-tauri/src/cli.rs) & [`ssd_sentinel_cli.rs`](../src-tauri/src/bin/ssd_sentinel_cli.rs) | Headless CLI (`status`, `check`, `watch`, `exporter`, `space`, `perf`, `smart`, `bench`, `dev`, `tier`, `report`) & console-subsystem Windows companion binary | Read-only except `bench --confirm` (ephemeral unlock) | None | `--confirm` + `EphemeralWriteUnlock` for `bench` |
+| [`monitor/`](../src-tauri/src/monitor/mod.rs) | Headless threshold watcher (`--cli watch`) & multi-target webhook dispatcher (`generic`, Discord, Slack, ntfy, Gotify, Telegram) | Read-only polling | Opt-in webhook POST | No |
+| [`exporter/`](../src-tauri/src/exporter/mod.rs) | Zero-crate loopback/HTTP Prometheus `/metrics` & `/healthz` exporter (`--cli exporter`, including `ssd_sentinel_build_info`) | Read-only polling | Loopback/bound HTTP | No |
+| [`native_gui/`](../src-tauri/src/native_gui/mod.rs) | Pure-Rust Linux desktop shell (`eframe`/`egui`), 6 tabs (including `views/space.rs` Space Map), XDG Portal pickers/theme, `zbus` StatusNotifierItem tray, `ureq` updater | Config/SQLite + user-clicked updates | User-clicked GitHub HTTPS | Enforces guard & Dry-Run modal |
+| [`cli/`](../src-tauri/src/cli/mod.rs) & [`ssd_sentinel_cli.rs`](../src-tauri/src/bin/ssd_sentinel_cli.rs) | Headless CLI (`status`, `check`, `watch`, `exporter`, `space`, `perf`, `smart`, `bench`, `dev`, `tier`, `report`) & console-subsystem Windows companion binary | Read-only except `bench --confirm` (ephemeral unlock) | None | `--confirm` + `EphemeralWriteUnlock` for `bench` |
+
+Frontend views and styles follow the same modular layout: `src/styles/{base,layout,overview,components,surface,performance,recovery-modal,tiering,workspace}.css` (imported in cascade order by [`src/style.css`](../src/style.css)) and `src/views/{helpers,overview,smart,performance,surface,tiering,optimize,recovery}.ts` orchestrated by [`src/main.ts`](../src/main.ts).
 
 See [`docs/LINUX.md`](LINUX.md) and [`docs/CLI.md`](CLI.md) for Linux desktop compatibility, privilege separation, and CLI contracts.
 
