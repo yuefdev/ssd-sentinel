@@ -500,4 +500,57 @@ mod tests {
         assert_eq!(ata_when_failed(20, 36), "now");
         assert_eq!(ata_when_failed(100, 36), "");
     }
+
+    #[test]
+    fn prop_extractors_handle_strings_byte_arrays_numbers_and_invalid_values() {
+        let mut props: HashMap<String, OwnedValue> = HashMap::new();
+        props.insert(
+            "Model".into(),
+            OwnedValue::try_from(ZValue::from("  WD Blue  ")).unwrap(),
+        );
+        props.insert(
+            "Empty".into(),
+            OwnedValue::try_from(ZValue::from("   ")).unwrap(),
+        );
+        props.insert(
+            "Bytes".into(),
+            OwnedValue::try_from(ZValue::from(vec![b'N', b'V', b'M', b'e', 0u8])).unwrap(),
+        );
+        props.insert(
+            "Temp".into(),
+            OwnedValue::try_from(ZValue::from(315.15f64)).unwrap(),
+        );
+        props.insert(
+            "NaN".into(),
+            OwnedValue::try_from(ZValue::from(f64::NAN)).unwrap(),
+        );
+        props.insert(
+            "Count".into(),
+            OwnedValue::try_from(ZValue::from(42u32)).unwrap(),
+        );
+        props.insert(
+            "Neg".into(),
+            OwnedValue::try_from(ZValue::from(-3i32)).unwrap(),
+        );
+        props.insert(
+            "Ok".into(),
+            OwnedValue::try_from(ZValue::from(true)).unwrap(),
+        );
+        props.insert(
+            "Tags".into(),
+            OwnedValue::try_from(ZValue::from(vec!["a", "b"])).unwrap(),
+        );
+
+        assert_eq!(prop_str(&props, "Model").as_deref(), Some("WD Blue"));
+        assert_eq!(prop_str(&props, "Empty"), None);
+        assert_eq!(prop_str(&props, "Bytes").as_deref(), Some("NVMe"));
+        assert_eq!(prop_f64(&props, "Temp"), Some(315.15));
+        assert_eq!(prop_f64(&props, "NaN"), None);
+        assert_eq!(prop_u64(&props, "Count"), Some(42));
+        assert_eq!(prop_u64(&props, "Neg"), None);
+        assert_eq!(prop_i64(&props, "Neg"), Some(-3));
+        assert_eq!(prop_bool(&props, "Ok"), Some(true));
+        assert_eq!(prop_str_list(&props, "Tags"), vec!["a", "b"]);
+        assert!(prop_str_list(&props, "Missing").is_empty());
+    }
 }
