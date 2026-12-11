@@ -51,6 +51,8 @@ ssd-sentinel [GUI_OPTIONS]
 | `--path <DIR>` | `space` | Root directory to analyze read-only (default: `.`) |
 | `--depth <N>` | `space` | Maximum tree depth in JSON/summary breakdown (`>= 1`, default: `3`) |
 | `--top <N>` | `space` | Maximum entries for top directories, top files, and extensions (`>= 1`, default: `15`) |
+| `--min-size <SIZE>` | `space` | Filter out files smaller than `<SIZE>` (supports plain bytes or `B`, `KB`/`KiB`, `MB`/`MiB`, `GB`/`GiB`, `TB`/`TiB`, e.g. `1MiB`) |
+| `--category <CAT>` | `space` | Restrict breakdown to one category: `source_code`, `archives_images`, `media`, `documents`, `databases_models`, `binaries_packages`, `other` |
 | `--same-fs` | `space` | Stay on the starting filesystem / Btrfs subvolume (do not cross mount/subvolume boundaries) |
 
 All value flags support both `--flag value` and `--flag=value` forms.
@@ -126,16 +128,18 @@ ssd-sentinel-cli exporter --bind 127.0.0.1:9477 --interval 30
 ```
 
 - **Endpoints:** `GET /metrics` (Prometheus v0.0.4 text exposition), `GET /healthz` (JSON readiness/freshness summary), `GET /`.
-- **Exported Metrics:** `ssd_sentinel_up`, `ssd_sentinel_stale`, `ssd_sentinel_drives_total`, `ssd_sentinel_last_refresh_timestamp_seconds`, `ssd_sentinel_scrape_duration_seconds`, `ssd_sentinel_drive_check_severity`, `ssd_sentinel_drive_read_incomplete`, `ssd_sentinel_drive_health_percent`, `ssd_sentinel_drive_temperature_celsius`, `ssd_sentinel_drive_capacity_bytes`, `ssd_sentinel_drive_power_on_hours`, `ssd_sentinel_drive_power_cycles_total`, `ssd_sentinel_drive_written_bytes_total`, `ssd_sentinel_drive_read_bytes_total`, `ssd_sentinel_drive_percentage_used`, `ssd_sentinel_drive_media_errors_total`, `ssd_sentinel_drive_unsafe_shutdowns_total`.
+- **Exported Metrics:** `ssd_sentinel_up`, `ssd_sentinel_build_info{version="..."}`, `ssd_sentinel_stale`, `ssd_sentinel_drives_total`, `ssd_sentinel_last_refresh_timestamp_seconds`, `ssd_sentinel_scrape_duration_seconds`, `ssd_sentinel_drive_check_severity`, `ssd_sentinel_drive_read_incomplete`, `ssd_sentinel_drive_health_percent`, `ssd_sentinel_drive_temperature_celsius`, `ssd_sentinel_drive_capacity_bytes`, `ssd_sentinel_drive_power_on_hours`, `ssd_sentinel_drive_power_cycles_total`, `ssd_sentinel_drive_written_bytes_total`, `ssd_sentinel_drive_read_bytes_total`, `ssd_sentinel_drive_percentage_used`, `ssd_sentinel_drive_media_errors_total`, `ssd_sentinel_drive_unsafe_shutdowns_total`.
 - **Grafana & systemd templates:** Import [`packaging/monitoring/grafana-dashboard.json`](../packaging/monitoring/grafana-dashboard.json) into Grafana and manage the daemon via [`packaging/linux/ssd-sentinel-exporter.service`](../packaging/linux/ssd-sentinel-exporter.service).
 
 ### `space` (Strictly Read-Only Space Breakdown & Treemap)
-Walks `--path` in parallel (`std::thread::scope`) strictly read-only without following symlinks, deduplicates hardlinked `(dev, ino)` inodes so shared files are not double-counted, detects mount & Btrfs subvolume boundaries (`--same-fs`), and summarizes bounded-depth directory trees, top directories/files, extensions, and categories.
+Walks `--path` in parallel (`std::thread::scope`) strictly read-only without following symlinks, deduplicates hardlinked `(dev, ino)` inodes so shared files are not double-counted, detects mount & Btrfs subvolume boundaries (`--same-fs`), optionally filters by minimum file size (`--min-size`) and category (`--category`), and summarizes bounded-depth directory trees, top directories/files, extensions, and categories.
 
 ```bash
-ssd-sentinel-cli space [--path <DIR>] [--depth 3] [--top 15] [--same-fs] [--json]
-ssd-sentinel --cli space --path . --depth 2 --top 5 --same-fs --json
+ssd-sentinel-cli space [--path <DIR>] [--depth 3] [--top 15] [--min-size <SIZE>] [--category <CAT>] [--same-fs] [--json]
+ssd-sentinel --cli space --path . --depth 2 --top 5 --min-size 1MiB --category media --same-fs --json
 ```
+
+Supported `--min-size` units use binary/IEC multipliers (`B`, `K`/`KB`/`KiB`, `M`/`MB`/`MiB`, `G`/`GB`/`GiB`, `T`/`TB`/`TiB`). Valid `--category` values are `source_code`, `archives_images`, `media`, `documents`, `databases_models`, `binaries_packages`, and `other`.
 
 ### `perf`
 Samples live per-disk throughput (MB/s), IOPS, and queue depth (`/proc/diskstats` on Linux, Win32 PDH/performance counters on Windows).
@@ -191,7 +195,7 @@ ssd-sentinel-cli report ./state.json --redact --json --snapshot-dir src-tauri/te
 
 ## Data Directory & `smartctl` Resolution
 
-CLI invocations resolve storage paths cleanly across both platforms (`src-tauri/src/cli.rs`):
+CLI invocations resolve storage paths cleanly across both platforms (`src-tauri/src/cli/`):
 
 1. **`--data-dir <DIR>`** overrides all defaults (never deleted on exit).
 2. **`--snapshot-dir <DIR>`** (without `--data-dir`) uses an isolated temporary replay directory in `%TEMP%` / `/tmp` and cleans it up automatically on exit.
