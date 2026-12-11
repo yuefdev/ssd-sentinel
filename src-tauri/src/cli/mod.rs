@@ -5,8 +5,10 @@ use crate::{
 mod args;
 
 use args::positional_args;
-pub(crate) use args::{find_flag_value, has_flag, parse_check_thresholds, parse_u64_flag};
-pub use args::{print_help, CliCommon};
+pub(crate) use args::{
+    find_flag_value, has_flag, parse_byte_size_flag, parse_check_thresholds, parse_u64_flag,
+};
+pub use args::{parse_byte_size, print_help, CliCommon};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -346,12 +348,35 @@ pub fn run(args: &[String]) -> i32 {
                 }
             };
             let same_fs = has_flag(args, "--same-fs");
+            let min_file_bytes = match parse_byte_size_flag(args, "--min-size") {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            };
+            let category_filter = match find_flag_value(args, "--category") {
+                Ok(Some(raw)) => match space_map::normalize_category_filter(&raw) {
+                    Ok(norm) => Some(norm),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return 2;
+                    }
+                },
+                Ok(None) => None,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            };
             match space_map::analyze_space(
                 std::path::Path::new(target),
                 space_map::SpaceScanOptions {
                     max_depth: depth,
                     top_limit: top,
                     same_filesystem: same_fs,
+                    min_file_bytes,
+                    category_filter,
                     ..Default::default()
                 },
             ) {
@@ -1149,11 +1174,33 @@ mod tests {
             "--depth=2",
             "--top",
             "5",
+            "--min-size",
+            "1B",
+            "--category",
+            "source_code",
             "--same-fs",
             "--json",
         ]);
         assert_eq!(positional_args(&ok_args), vec!["space"]);
         assert_eq!(run(&ok_args), 0);
+
+        let eq_filter_args = vecs(&[
+            "space",
+            &format!("--path={path_str}"),
+            "--min-size=512KiB",
+            "--category=media",
+            "--json",
+        ]);
+        assert_eq!(positional_args(&eq_filter_args), vec!["space"]);
+        assert_eq!(run(&eq_filter_args), 0);
+
+        assert_eq!(args::parse_byte_size("512").unwrap(), 512);
+        assert_eq!(args::parse_byte_size("2KiB").unwrap(), 2048);
+        assert_eq!(args::parse_byte_size("3 mb").unwrap(), 3 * 1024 * 1024);
+        assert_eq!(args::parse_byte_size("1GiB").unwrap(), 1024 * 1024 * 1024);
+        assert!(args::parse_byte_size("").is_err());
+        assert!(args::parse_byte_size("-5KB").is_err());
+        assert!(args::parse_byte_size("10XB").is_err());
 
         let text_args = vecs(&["space", &format!("--path={path_str}")]);
         assert_eq!(run(&text_args), 0);
@@ -1164,6 +1211,20 @@ mod tests {
         );
         assert_eq!(run(&vecs(&["space", "--path", &path_str, "--top=0"])), 2);
         assert_eq!(run(&vecs(&["space", "--path="])), 2);
+        assert_eq!(
+            run(&vecs(&["space", "--path", &path_str, "--min-size", "bad"])),
+            2
+        );
+        assert_eq!(
+            run(&vecs(&[
+                "space",
+                "--path",
+                &path_str,
+                "--category",
+                "invalid_cat"
+            ])),
+            2
+        );
         assert_eq!(
             run(&vecs(&[
                 "space",

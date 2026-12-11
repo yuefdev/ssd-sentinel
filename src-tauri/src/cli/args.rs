@@ -55,6 +55,8 @@ pub(super) fn positional_args(args: &[String]) -> Vec<String> {
                 | "--path"
                 | "--depth"
                 | "--top"
+                | "--min-size"
+                | "--category"
         ) {
             if args.get(i + 1).is_some_and(|v| !v.starts_with("--")) {
                 i += 2;
@@ -79,6 +81,49 @@ pub(crate) fn parse_u64_flag(args: &[String], flag: &str, default: u64) -> Resul
             .parse::<u64>()
             .map_err(|_| format!("Invalid {flag} value: {raw}")),
         None => Ok(default),
+    }
+}
+
+/// Parses a byte size string with optional binary/IEC unit suffix (`B`, `K`/`KB`/`KiB`,
+/// `M`/`MB`/`MiB`, `G`/`GB`/`GiB`, `T`/`TB`/`TiB`, using 1024-based multipliers).
+pub fn parse_byte_size(raw: &str) -> Result<u64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("size value cannot be empty".into());
+    }
+    let idx = trimmed
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(trimmed.len());
+    let (digits, unit) = trimmed.split_at(idx);
+    if digits.is_empty() {
+        return Err(format!("Invalid byte size '{raw}'"));
+    }
+    let count = digits
+        .parse::<u64>()
+        .map_err(|_| format!("Invalid byte size '{raw}'"))?;
+    let mult: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1024,
+        "m" | "mb" | "mib" => 1024 * 1024,
+        "g" | "gb" | "gib" => 1024 * 1024 * 1024,
+        "t" | "tb" | "tib" => 1024 * 1024 * 1024 * 1024,
+        _ => {
+            return Err(format!(
+                "Unknown unit '{unit}' in '{raw}' (expected B, KB/KiB, MB/MiB, GB/GiB, or TB/TiB)"
+            ))
+        }
+    };
+    count
+        .checked_mul(mult)
+        .ok_or_else(|| format!("Byte size overflow in '{raw}'"))
+}
+
+pub(crate) fn parse_byte_size_flag(args: &[String], flag: &str) -> Result<Option<u64>, String> {
+    match find_flag_value(args, flag)? {
+        Some(raw) => parse_byte_size(&raw)
+            .map(Some)
+            .map_err(|e| format!("Invalid {flag} value: {e}")),
+        None => Ok(None),
     }
 }
 
@@ -146,7 +191,7 @@ CLI SUBCOMMANDS:
     exporter [--bind <ADDR>] [--interval <SEC>] [--warn-temp <C>] [--crit-temp <C>]
              [--min-health <PCT>] [--once] [--snapshot-dir <DIR>] [--data-dir <DIR>]
              [--smartctl <PATH>] [--portable]
-    space    [--path <DIR>] [--depth <N>] [--top <N>] [--same-fs] [--json]
+    space    [--path <DIR>] [--depth <N>] [--top <N>] [--min-size <SIZE>] [--category <CAT>] [--same-fs] [--json]
     perf     [--json]
     smart    <DISK_ID> [--json] [--snapshot-dir <DIR>] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
     bench    <MOUNT_OR_LETTER> [--size-mib <N>] [--confirm] [--json] [--data-dir <DIR>] [--smartctl <PATH>] [--portable]
