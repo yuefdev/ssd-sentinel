@@ -419,6 +419,13 @@ mod tests {
         assert!(snap.metrics_text.contains("# HELP ssd_sentinel_up "));
         assert!(snap.metrics_text.contains("# TYPE ssd_sentinel_up gauge"));
         assert!(snap.metrics_text.contains("ssd_sentinel_up 1\n"));
+        assert!(snap
+            .metrics_text
+            .contains("# TYPE ssd_sentinel_build_info gauge"));
+        assert!(snap.metrics_text.contains(&format!(
+            "ssd_sentinel_build_info{{version=\"{}\"}} 1\n",
+            env!("CARGO_PKG_VERSION")
+        )));
         assert!(snap.metrics_text.contains(
             r#"id="disk\\01",device="/dev/nvme0n1",model="Fast \"NVMe\"\nGen4",type="NVMe SSD""#
         ));

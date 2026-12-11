@@ -63,6 +63,14 @@ pub fn render_prometheus_metrics(
     let _ = writeln!(out, "# TYPE ssd_sentinel_up gauge");
     let _ = writeln!(out, "ssd_sentinel_up {up}");
 
+    let build_labels = format_labels(&[("version", env!("CARGO_PKG_VERSION"))]);
+    let _ = writeln!(
+        out,
+        "# HELP ssd_sentinel_build_info Build metadata for SSD Sentinel exporter (constant 1)."
+    );
+    let _ = writeln!(out, "# TYPE ssd_sentinel_build_info gauge");
+    let _ = writeln!(out, "ssd_sentinel_build_info{build_labels} 1");
+
     let _ = writeln!(
         out,
         "# HELP ssd_sentinel_stale 1 if the latest telemetry collection reported stale data."
