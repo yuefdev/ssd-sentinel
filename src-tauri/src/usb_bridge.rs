@@ -424,4 +424,51 @@ mod tests {
         assert!(should_probe_usb_bridge(true, &usb_incomplete));
         assert!(!should_probe_usb_bridge(false, &usb_incomplete));
     }
+
+    #[test]
+    fn cache_key_hierarchy_and_snapshot_usability_checks() {
+        assert_eq!(
+            build_cache_key("/dev/sdb", Some("0bda:9210"), Some("SN1"), Some("M1")),
+            "usb:0bda:9210:SN1"
+        );
+        assert_eq!(
+            build_cache_key("/dev/sdb", Some("0bda:9210"), None, Some("Bridge")),
+            "usb:0bda:9210:Bridge:/dev/sdb"
+        );
+        assert_eq!(
+            build_cache_key("/dev/sdb", Some("0bda:9210"), None, None),
+            "usb:0bda:9210:/dev/sdb"
+        );
+        assert_eq!(
+            build_cache_key("/dev/sdb", None, Some("SN1"), None),
+            "dev:/dev/sdb"
+        );
+
+        let trimmed = UsbProbeTarget::new(
+            "/dev/sdc",
+            true,
+            Some(" 152d:0583 "),
+            Some("  "),
+            Some(" JMicron "),
+        );
+        assert_eq!(trimmed.cache_key, "usb:152d:0583:JMicron:/dev/sdc");
+
+        let bad_bridge = json!({
+            "model_name": "Box",
+            "smartctl": {
+                "exit_status": 0,
+                "messages": [{ "string": "Unable to detect device type" }]
+            },
+            "nvme_smart_health_information_log": { "temperature": 40 }
+        });
+        assert!(has_unknown_bridge_message(&bad_bridge));
+        assert!(!is_usable_smart_snapshot(&bad_bridge));
+
+        let usable_ata = json!({
+            "model_name": "Crucial MX500",
+            "smartctl": { "exit_status": 4 },
+            "ata_smart_attributes": { "table": [{ "id": 5 }] }
+        });
+        assert!(is_usable_smart_snapshot(&usable_ata));
+    }
 }
