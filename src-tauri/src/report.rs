@@ -435,4 +435,45 @@ mod tests {
         assert_eq!(v["data_dir"], "[redacted]");
         assert_eq!(v["nested"]["data_dir"], "");
     }
+
+    #[test]
+    fn html_escape_fmt_bytes_and_turkish_unredacted_report() {
+        assert_eq!(
+            html_escape(r#"A & <B> "C" 'D'"#),
+            "A &amp; &lt;B&gt; &quot;C&quot; &#39;D&#39;"
+        );
+        assert_eq!(fmt_bytes(&json!(1500)), "1.5 KB");
+        assert_eq!(fmt_bytes(&json!("2500000")), "2.5 MB");
+        assert_eq!(fmt_bytes(&json!(-5)), "—");
+        assert_eq!(fmt_bytes(&Value::Null), "—");
+
+        let mut secrets = json!({
+            "api_key": "sk-secret-key-99",
+            "ai_api_key": "ai-secret-42"
+        });
+        redact_value(&mut secrets);
+        assert_eq!(secrets["api_key"], "sk••••••••99");
+        assert_eq!(secrets["ai_api_key"], "ai••••••••42");
+
+        let state = json!({
+            "version": "1.12.1",
+            "source": "live",
+            "language": "tr",
+            "health_mode": "default",
+            "disks": [{
+                "model": "Test NVMe",
+                "type": "NVMe SSD",
+                "serial": "VISIBLE1234SERIAL",
+                "firmware": "FW1",
+                "health": {"percent": 99, "status": "ok", "explanation": "iyi"},
+                "metrics": {"temperature_c": 38, "power_on_hours": 100, "capacity_bytes": 1_000_000_000_000u64, "written_bytes": 500_000_000u64},
+                "volumes": [],
+                "smart": []
+            }]
+        });
+        let html = render_html_report("snapshot", &state, None, false);
+        assert!(html.contains("<html lang=\"tr\">"));
+        assert!(html.contains("VISIBLE1234SERIAL"));
+        assert!(html.contains("1.0 TB"));
+    }
 }
