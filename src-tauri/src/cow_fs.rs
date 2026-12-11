@@ -481,4 +481,48 @@ mod tests {
         }
         assert!(!is_btrfs_subvolume_root(dir.path()));
     }
+
+    #[test]
+    fn hardlink_tracker_handles_untracked_inodes_and_incomplete_scans() {
+        let mut tracker = HardlinkTracker::new();
+        let ext = InodeKey { dev: 1, ino: 100 };
+        assert_eq!(
+            tracker.record_links(
+                4096,
+                FileLinkInfo {
+                    identity: Some(ext),
+                    nlink: 3
+                }
+            ),
+            4096
+        );
+        assert_eq!(
+            tracker.record_links(
+                4096,
+                FileLinkInfo {
+                    identity: Some(ext),
+                    nlink: 3
+                }
+            ),
+            0
+        );
+        assert_eq!(
+            tracker.record_links(
+                2048,
+                FileLinkInfo {
+                    identity: None,
+                    nlink: 1
+                }
+            ),
+            2048
+        );
+
+        assert_eq!(tracker.apparent_bytes, 4096 + 4096 + 2048);
+        assert_eq!(tracker.unique_bytes, 4096 + 2048);
+        assert_eq!(tracker.hardlink_dedup_bytes(), 4096);
+        assert_eq!(tracker.external_hardlink_inodes(false), 0);
+        assert_eq!(tracker.external_hardlink_inodes(true), 1);
+        assert_eq!(tracker.reclaimable_bytes(false), 4096 + 2048);
+        assert_eq!(tracker.reclaimable_bytes(true), 2048);
+    }
 }
