@@ -16,7 +16,7 @@ import {
   isWriteLocked,
   mappingDisabledReason,
 } from "../ui";
-import type { AppState, Block, Disk, Job, Volume } from "../types";
+import type { AppState, Block, Disk, Job, OptimizationRecord, Volume } from "../types";
 
 export const fmt = (v: unknown, digits = 0) => f(v, digits, getLang());
 export const fmtBytes = (v: unknown) => bytes(v, getLang());
@@ -73,6 +73,21 @@ export const button = (
   disabled = false,
 ) =>
   `<button type="button" data-action="${action}" class="button ${cls}" ${disabled ? "disabled" : ""}>${icon(ico)}<span>${title}</span></button>`;
+
+export function optRecordFor(state: AppState | null, key: string): OptimizationRecord | undefined {
+  return state?.optimizations?.find((o) => o.key === key);
+}
+
+export function optBtn(
+  action: string,
+  target: string,
+  value: string,
+  label: string,
+  disabled: boolean,
+  cls = "quiet",
+): string {
+  return `<button type="button" class="button compact ${cls}" data-opt-action="${e(action)}" data-opt-target="${e(target)}" data-opt-value="${e(value)}" ${disabled ? "disabled" : ""}>${e(label)}</button>`;
+}
 
 export const empty = (title: string, detail: string, ico = "info") =>
   `<div class="empty-state">${icon(ico)}<h3>${e(title)}</h3><p>${e(detail)}</p></div>`;
