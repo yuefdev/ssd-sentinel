@@ -229,3 +229,44 @@ pub fn build_nvme_smart_snapshot_from_log(
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kelvin_conversion_rejects_out_of_range_values() {
+        assert_eq!(kelvin_u16_to_celsius(199), None);
+        assert_eq!(kelvin_u16_to_celsius(273), Some(0));
+        assert_eq!(kelvin_u16_to_celsius(313), Some(40));
+        assert_eq!(kelvin_u16_to_celsius(501), None);
+    }
+
+    #[test]
+    fn parse_nvme_smart_log_rejects_truncated_and_zeroed_pages() {
+        assert!(parse_nvme_smart_log(&[1u8; 511]).is_err());
+        let mut zeros = vec![0u8; 512];
+        assert!(parse_nvme_smart_log(&zeros).is_err());
+
+        zeros[0] = 0x04; // reliability_degraded
+        zeros[1..3].copy_from_slice(&310u16.to_le_bytes());
+        zeros[3] = 95;
+        zeros[4] = 10;
+        zeros[5] = 12;
+        zeros[200..202].copy_from_slice(&315u16.to_le_bytes());
+        let parsed = parse_nvme_smart_log(&zeros).expect("valid log page");
+        assert_eq!(parsed.composite_temp_c, Some(37));
+        assert_eq!(parsed.temp_sensors_1_to_4_c(), [Some(42), None, None, None]);
+        assert!(parsed.critical_warning_flags().reliability_degraded);
+    }
+
+    #[test]
+    fn nvme_path_validation_and_stem_reject_partitions_char_nodes_and_specials() {
+        assert!(validate_nvme_block_device_path("/dev/nvme0n1"));
+        assert!(!validate_nvme_block_device_path("/dev/nvme0"));
+        assert!(!validate_nvme_block_device_path("/dev/nvme0n1p1"));
+        assert!(!validate_nvme_block_device_path("/dev/mem"));
+        assert_eq!(nvme_controller_stem("/dev/nvme1n2"), Some("/dev/nvme1"));
+        assert_eq!(nvme_controller_stem("/dev/sda"), None);
+    }
+}

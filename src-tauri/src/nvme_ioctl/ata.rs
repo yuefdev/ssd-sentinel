@@ -414,3 +414,61 @@ pub fn build_ata_smart_snapshot(
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_ata_smart_checksum_validates_sum_mod_256_and_length() {
+        assert!(!verify_ata_smart_checksum(&[0u8; 511]));
+        let mut page = [0u8; 512];
+        page[0] = 16;
+        page[511] = 240;
+        assert!(verify_ata_smart_checksum(&page));
+        page[511] = 241;
+        assert!(!verify_ata_smart_checksum(&page));
+    }
+
+    #[test]
+    fn parse_ata_identify_decodes_swapped_strings_and_trim_flag() {
+        assert!(parse_ata_identify(&[0u8; 512]).is_none());
+        let mut id = vec![0u8; 512];
+        // Byte-swapped model "SSD1" -> b"SS1D" on the wire
+        id[54..58].copy_from_slice(b"SS1D");
+        id[164..166].copy_from_slice(&1u16.to_le_bytes()); // w82 SMART supported
+        id[338..340].copy_from_slice(&1u16.to_le_bytes()); // w169 TRIM supported
+        id[434..436].copy_from_slice(&1u16.to_le_bytes()); // w217 non-rotating SSD
+        let info = parse_ata_identify(&id).expect("identify should parse");
+        assert_eq!(info.model.as_deref(), Some("SSD1"));
+        assert!(info.smart_supported);
+        assert!(info.trim_supported);
+        assert_eq!(info.rotation_rate, Some(0));
+    }
+
+    #[test]
+    fn parse_ata_return_status_sense_recognizes_passing_and_threshold_exceeded() {
+        let mut pass_sense = vec![0u8; 22];
+        pass_sense[0] = 0x72;
+        pass_sense[7] = 14;
+        pass_sense[8] = 0x09;
+        pass_sense[9] = 12;
+        pass_sense[8 + 9] = 0x4F;
+        pass_sense[8 + 11] = 0xC2;
+        assert_eq!(parse_ata_return_status_sense(&pass_sense), Some(true));
+
+        let mut fail_sense = pass_sense;
+        fail_sense[8 + 9] = 0xF4;
+        fail_sense[8 + 11] = 0x2C;
+        assert_eq!(parse_ata_return_status_sense(&fail_sense), Some(false));
+        assert_eq!(parse_ata_return_status_sense(b"short"), None);
+    }
+
+    #[test]
+    fn validate_ata_block_device_path_accepts_whole_sd_only() {
+        assert!(validate_ata_block_device_path("/dev/sda"));
+        assert!(validate_ata_block_device_path("/dev/sdaa"));
+        assert!(!validate_ata_block_device_path("/dev/sda1"));
+        assert!(!validate_ata_block_device_path("/dev/nvme0n1"));
+    }
+}
