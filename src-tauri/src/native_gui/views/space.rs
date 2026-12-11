@@ -353,3 +353,45 @@ pub fn show(
         });
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn build_scan_options_clamps_bounds_and_validates_filters() {
+        let opts = build_scan_options(0, 500, true, "  2MiB ", "MEDIA").unwrap();
+        assert_eq!(opts.max_depth, 1);
+        assert_eq!(opts.top_limit, 200);
+        assert!(opts.same_filesystem);
+        assert_eq!(opts.min_file_bytes, Some(2 * 1024 * 1024));
+        assert_eq!(opts.category_filter.as_deref(), Some("media"));
+
+        let clear = build_scan_options(4, 15, false, "   ", "").unwrap();
+        assert_eq!(clear.max_depth, 4);
+        assert_eq!(clear.top_limit, 15);
+        assert_eq!(clear.min_file_bytes, None);
+        assert_eq!(clear.category_filter, None);
+
+        assert!(build_scan_options(3, 15, false, "not-a-size", "").is_err());
+        assert!(build_scan_options(3, 15, false, "", "bogus").is_err());
+    }
+
+    #[test]
+    fn default_space_path_and_category_labels_resolve_cleanly() {
+        let linux_disk = json!({ "volumes": [{ "letter": "/mnt/nvme" }] });
+        assert_eq!(default_space_path(Some(&linux_disk)), "/mnt/nvme");
+
+        let win_disk = json!({ "volumes": [{ "letter": "D" }] });
+        assert_eq!(default_space_path(Some(&win_disk)), "D:\\");
+
+        let empty_disk = json!({ "volumes": [] });
+        assert!(!default_space_path(Some(&empty_disk)).is_empty());
+
+        for &cat in VALID_CATEGORIES {
+            assert_ne!(category_label(cat, true), category_label("__bad__", true));
+            assert!(!category_label(cat, false).is_empty());
+        }
+    }
+}
