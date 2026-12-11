@@ -662,4 +662,48 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn decimal_greater_optimizations_and_empty_db_queries_work_cleanly() {
+        assert!(decimal_greater("100", "99"));
+        assert!(decimal_greater("0002", "1"));
+        assert!(!decimal_greater("5", "5"));
+        assert!(!decimal_greater("abc", "1"));
+        assert!(!decimal_greater("", "0"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("opts.sqlite3");
+        let mut store = Store::open(&db_path).unwrap();
+
+        assert_eq!(store.history("missing", "live").unwrap(), json!([]));
+        assert_eq!(store.events(None, "live").unwrap(), json!([]));
+        assert_eq!(store.jobs("surface", None).unwrap(), json!([]));
+
+        store
+            .record_optimization("ntfs_trim:system", "system", "TRIM", "1", "0")
+            .unwrap();
+        // Updating the same key keeps the original baseline `previous_value` ("1").
+        store
+            .record_optimization("ntfs_trim:system", "system", "TRIM", "0", "0")
+            .unwrap();
+        let got = store.get_optimization("ntfs_trim:system").unwrap().unwrap();
+        assert_eq!(got["previous_value"], "1");
+        assert_eq!(got["applied_value"], "0");
+        assert_eq!(
+            store
+                .list_optimizations()
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        store.remove_optimization("ntfs_trim:system").unwrap();
+        assert!(store
+            .get_optimization("ntfs_trim:system")
+            .unwrap()
+            .is_none());
+        assert_eq!(store.list_optimizations().unwrap(), json!([]));
+    }
 }
