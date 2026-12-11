@@ -1,0 +1,175 @@
+use super::SpaceBreakdownReport;
+
+pub fn classify_extension(ext: &str) -> &'static str {
+    match ext {
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "c" | "cc" | "cpp"
+        | "cxx" | "h" | "hpp" | "java" | "kt" | "cs" | "rb" | "php" | "swift" | "sh" | "bash"
+        | "ps1" | "psm1" | "sql" | "json" | "toml" | "yaml" | "yml" | "xml" | "html" | "htm"
+        | "css" | "scss" | "md" | "mdx" | "lock" | "cmake" => "source_code",
+        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "iso" | "img"
+        | "vhdx" | "vhd" | "vmdk" | "qcow2" | "cab" => "archives_images",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "avif" | "heic"
+        | "mp4" | "mkv" | "mov" | "avi" | "webm" | "mp3" | "flac" | "wav" | "ogg" | "m4a" => {
+            "media"
+        }
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "txt" | "csv"
+        | "tsv" | "log" | "rtf" | "epub" => "documents",
+        "sqlite" | "sqlite3" | "db" | "db-wal" | "parquet" | "arrow" | "gguf" | "safetensors"
+        | "onnx" | "pt" | "pth" | "ckpt" | "rdb" => "databases_models",
+        "exe" | "dll" | "sys" | "so" | "dylib" | "a" | "rlib" | "o" | "obj" | "pdb" | "deb"
+        | "rpm" | "msi" | "appimage" | "whl" | "jar" | "wasm" | "crate" => "binaries_packages",
+        _ => "other",
+    }
+}
+
+pub fn format_human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut val = bytes as f64;
+    let mut idx = 0usize;
+    while val >= 1024.0 && idx + 1 < UNITS.len() {
+        val /= 1024.0;
+        idx += 1;
+    }
+    if idx == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{val:.2} {}", UNITS[idx])
+    }
+}
+
+pub fn format_text_report(report: &SpaceBreakdownReport) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "Space Breakdown: {} ({} in {} files, {} dirs, {} ms)\n",
+        report.root,
+        format_human_bytes(report.deduplicated_bytes),
+        report.file_count,
+        report.dir_count,
+        report.duration_ms
+    ));
+    if report.hardlink_dedup_bytes > 0 {
+        out.push_str(&format!(
+            "  Hardlink deduplication: apparent {} -> unique {} (saved {})\n",
+            format_human_bytes(report.apparent_bytes),
+            format_human_bytes(report.deduplicated_bytes),
+            format_human_bytes(report.hardlink_dedup_bytes)
+        ));
+    }
+    if !report.top_dirs.is_empty() {
+        out.push_str("\nTop Directories:\n");
+        for d in &report.top_dirs {
+            out.push_str(&format!(
+                "  {:>10}  {} ({} files)\n",
+                format_human_bytes(d.bytes),
+                d.path,
+                d.file_count
+            ));
+        }
+    }
+    if !report.top_files.is_empty() {
+        out.push_str("\nTop Files:\n");
+        for f in &report.top_files {
+            out.push_str(&format!(
+                "  {:>10}  {}\n",
+                format_human_bytes(f.bytes),
+                f.path
+            ));
+        }
+    }
+    if !report.categories.is_empty() {
+        out.push_str("\nCategories:\n");
+        for c in &report.categories {
+            out.push_str(&format!(
+                "  {:<18} {:>10} ({} files)\n",
+                c.category,
+                format_human_bytes(c.bytes),
+                c.file_count
+            ));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{CategoryStat, SpaceNode, TopEntry};
+    use super::*;
+
+    #[test]
+    fn classify_extension_and_format_human_bytes_cover_all_buckets() {
+        assert_eq!(classify_extension("rs"), "source_code");
+        assert_eq!(classify_extension("vhdx"), "archives_images");
+        assert_eq!(classify_extension("mp4"), "media");
+        assert_eq!(classify_extension("pdf"), "documents");
+        assert_eq!(classify_extension("parquet"), "databases_models");
+        assert_eq!(classify_extension("exe"), "binaries_packages");
+        assert_eq!(classify_extension("unknownext"), "other");
+
+        assert_eq!(format_human_bytes(512), "512 B");
+        assert_eq!(format_human_bytes(1024), "1.00 KiB");
+        assert_eq!(format_human_bytes(3 * 1024 * 1024), "3.00 MiB");
+        assert_eq!(format_human_bytes(2 * 1024 * 1024 * 1024), "2.00 GiB");
+    }
+
+    #[test]
+    fn format_text_report_renders_hardlink_savings_and_sections() {
+        let rep = SpaceBreakdownReport {
+            root: "/data".into(),
+            same_filesystem: true,
+            max_depth: 3,
+            top_limit: 5,
+            total_bytes: 2048,
+            deduplicated_bytes: 2048,
+            apparent_bytes: 4096,
+            hardlink_dedup_bytes: 2048,
+            file_count: 2,
+            file_entries: 4,
+            dir_count: 1,
+            symlink_count: 0,
+            hardlinked_files: 2,
+            skipped_entries: 0,
+            subvolume_boundaries_crossed: 0,
+            is_btrfs: false,
+            duration_ms: 12,
+            warnings: Vec::new(),
+            tree: SpaceNode {
+                name: "/data".into(),
+                path: "/data".into(),
+                apparent_bytes: 4096,
+                deduplicated_bytes: 2048,
+                file_entries: 4,
+                dir_count: 1,
+                truncated_children: false,
+                children: Vec::new(),
+            },
+            top_dirs: vec![TopEntry {
+                path: "/data/sub".into(),
+                name: "sub".into(),
+                bytes: 2048,
+                apparent_bytes: 4096,
+                file_count: 2,
+                depth: 1,
+            }],
+            top_files: vec![TopEntry {
+                path: "/data/sub/big.bin".into(),
+                name: "big.bin".into(),
+                bytes: 2048,
+                apparent_bytes: 2048,
+                file_count: 1,
+                depth: 2,
+            }],
+            extensions: Vec::new(),
+            categories: vec![CategoryStat {
+                category: "other".into(),
+                bytes: 2048,
+                apparent_bytes: 4096,
+                file_count: 2,
+            }],
+        };
+        let rendered = format_text_report(&rep);
+        assert!(rendered.contains("Hardlink deduplication:"));
+        assert!(rendered.contains("Top Directories:"));
+        assert!(rendered.contains("Top Files:"));
+        assert!(rendered.contains("Categories:"));
+    }
+}

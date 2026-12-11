@@ -9,6 +9,10 @@
 //! - Detects mount and Btrfs subvolume boundaries (`cow_fs::crosses_subvolume_boundary`),
 //!   respecting `--same-fs` (`same_filesystem`) without aborting on permission-denied entries.
 
+mod format;
+
+pub use format::{classify_extension, format_human_bytes, format_text_report};
+
 use crate::cow_fs::{self, FileLinkInfo, HardlinkTracker};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -184,28 +188,6 @@ struct BucketAccum {
 }
 
 const MAX_TREE_CHILDREN_PER_NODE: usize = 64;
-
-pub fn classify_extension(ext: &str) -> &'static str {
-    match ext {
-        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "c" | "cc" | "cpp"
-        | "cxx" | "h" | "hpp" | "java" | "kt" | "cs" | "rb" | "php" | "swift" | "sh" | "bash"
-        | "ps1" | "psm1" | "sql" | "json" | "toml" | "yaml" | "yml" | "xml" | "html" | "htm"
-        | "css" | "scss" | "md" | "mdx" | "lock" | "cmake" => "source_code",
-        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "iso" | "img"
-        | "vhdx" | "vhd" | "vmdk" | "qcow2" | "cab" => "archives_images",
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "avif" | "heic"
-        | "mp4" | "mkv" | "mov" | "avi" | "webm" | "mp3" | "flac" | "wav" | "ogg" | "m4a" => {
-            "media"
-        }
-        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "txt" | "csv"
-        | "tsv" | "log" | "rtf" | "epub" => "documents",
-        "sqlite" | "sqlite3" | "db" | "db-wal" | "parquet" | "arrow" | "gguf" | "safetensors"
-        | "onnx" | "pt" | "pth" | "ckpt" | "rdb" => "databases_models",
-        "exe" | "dll" | "sys" | "so" | "dylib" | "a" | "rlib" | "o" | "obj" | "pdb" | "deb"
-        | "rpm" | "msi" | "appimage" | "whl" | "jar" | "wasm" | "crate" => "binaries_packages",
-        _ => "other",
-    }
-}
 
 fn dir_device_id(path: &Path, meta: &Metadata) -> Option<u64> {
     #[cfg(unix)]
@@ -731,74 +713,6 @@ fn build_space_node(
         truncated_children,
         children,
     }
-}
-
-pub fn format_human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut val = bytes as f64;
-    let mut idx = 0usize;
-    while val >= 1024.0 && idx + 1 < UNITS.len() {
-        val /= 1024.0;
-        idx += 1;
-    }
-    if idx == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{val:.2} {}", UNITS[idx])
-    }
-}
-
-pub fn format_text_report(report: &SpaceBreakdownReport) -> String {
-    let mut out = String::new();
-    out.push_str(&format!(
-        "Space Breakdown: {} ({} in {} files, {} dirs, {} ms)\n",
-        report.root,
-        format_human_bytes(report.deduplicated_bytes),
-        report.file_count,
-        report.dir_count,
-        report.duration_ms
-    ));
-    if report.hardlink_dedup_bytes > 0 {
-        out.push_str(&format!(
-            "  Hardlink deduplication: apparent {} -> unique {} (saved {})\n",
-            format_human_bytes(report.apparent_bytes),
-            format_human_bytes(report.deduplicated_bytes),
-            format_human_bytes(report.hardlink_dedup_bytes)
-        ));
-    }
-    if !report.top_dirs.is_empty() {
-        out.push_str("\nTop Directories:\n");
-        for d in &report.top_dirs {
-            out.push_str(&format!(
-                "  {:>10}  {} ({} files)\n",
-                format_human_bytes(d.bytes),
-                d.path,
-                d.file_count
-            ));
-        }
-    }
-    if !report.top_files.is_empty() {
-        out.push_str("\nTop Files:\n");
-        for f in &report.top_files {
-            out.push_str(&format!(
-                "  {:>10}  {}\n",
-                format_human_bytes(f.bytes),
-                f.path
-            ));
-        }
-    }
-    if !report.categories.is_empty() {
-        out.push_str("\nCategories:\n");
-        for c in &report.categories {
-            out.push_str(&format!(
-                "  {:<18} {:>10} ({} files)\n",
-                c.category,
-                format_human_bytes(c.bytes),
-                c.file_count
-            ));
-        }
-    }
-    out
 }
 
 #[cfg(test)]
