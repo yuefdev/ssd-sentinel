@@ -435,3 +435,94 @@ pub(super) fn strip_score(xml: &str) -> (&str, Option<u32>) {
     }
     (xml, None)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_budget_mib_respects_kind_mode_and_free_space_floor() {
+        assert_eq!(auto_budget_mib("recovery", "deep", true, Some(u64::MAX)), 0);
+        assert_eq!(auto_budget_mib("surface", "physical_scan", true, None), 256);
+        assert_eq!(auto_budget_mib("surface", "data_refresh", false, None), 256);
+        assert_eq!(auto_budget_mib("surface", "data_refresh", true, None), 1024);
+
+        let gib = 1024 * 1024 * 1024;
+        // 1/10 of 2 GiB is ~204 MiB -> clamps HDD data_refresh down from 1024.
+        assert_eq!(
+            auto_budget_mib("surface", "data_refresh", true, Some(2 * gib)),
+            204
+        );
+        // Tiny free space enforces 64 MiB minimum.
+        assert_eq!(
+            auto_budget_mib("surface", "magnetic_refresh", true, Some(100 * 1024 * 1024)),
+            64
+        );
+    }
+
+    #[test]
+    fn profiles_and_command_format_expected_arguments() {
+        let map = profiles();
+        for key in ["standard", "nvme", "real", "peak", "sustained"] {
+            assert!(map.contains_key(key), "missing profile {key}");
+        }
+        let rnd_row = &map["standard"][2];
+        assert_eq!(rnd_row.id, "RND4KiB-Q32T1");
+
+        let opts = benchmark_options("standard", "write", 256, 1);
+        let write_args = command(Path::new("/tmp/bench.bin"), rnd_row, "write", &opts);
+        assert!(write_args.contains(&"-w100".to_string()));
+        assert!(write_args.contains(&"-r".to_string()));
+        assert!(write_args.contains(&"-Z1M".to_string()));
+
+        let read_args = command(
+            Path::new("/tmp/bench.bin"),
+            &map["standard"][0],
+            "read",
+            &opts,
+        );
+        assert!(read_args.contains(&"-w0".to_string()));
+        assert!(!read_args.contains(&"-r".to_string()));
+        assert!(!read_args.contains(&"-Z1M".to_string()));
+    }
+
+    #[test]
+    fn strip_score_and_parse_benchmark_validate_xml_contract() {
+        assert_eq!(
+            strip_score("<Results/>\nScore: 95 "),
+            ("<Results/>\n", Some(95))
+        );
+        assert_eq!(strip_score("<Results/>"), ("<Results/>", None));
+
+        let row = &profiles()["standard"][0];
+        let target = Path::new("/tmp/ssd_bench.bin");
+        let valid_xml = r#"<Results>
+            <TimeSpan>
+                <TestTimeSeconds>2.0</TestTimeSeconds>
+                <Thread><Target>
+                    <Path>/tmp/ssd_bench.bin</Path>
+                    <ReadBytes>2097152</ReadBytes>
+                    <WriteBytes>0</WriteBytes>
+                    <ReadCount>2</ReadCount>
+                    <WriteCount>0</WriteCount>
+                </Target></Thread>
+                <Latency><AverageReadMilliseconds>0.5</AverageReadMilliseconds></Latency>
+            </TimeSpan>
+        </Results>Score: 100"#;
+        let parsed = parse_benchmark(valid_xml, target, "read", row).unwrap();
+        assert_eq!(parsed["read_bytes"], "2097152");
+        assert_eq!(parsed["latency_us"], 500.0);
+
+        assert!(parse_benchmark(valid_xml, Path::new("/tmp/other.bin"), "read", row).is_err());
+        assert!(parse_benchmark(
+            &valid_xml.replace("2097152", "2097153"),
+            target,
+            "read",
+            row
+        )
+        .is_err());
+        assert!(
+            parse_benchmark(&format!("<!DOCTYPE foo>{valid_xml}"), target, "read", row).is_err()
+        );
+    }
+}

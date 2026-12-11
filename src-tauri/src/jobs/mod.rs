@@ -1,8 +1,17 @@
+//! Background job validation, native direct-I/O execution, and maintenance workflows.
+//!
+//! Organized into focused submodules:
+//! - `options`: job option validation, benchmark profiles, auto-budget sizing, and XML parser.
+//! - `area`: verified target resolution, owned temporary test workspace, and progress tracking.
+//! - `autopilot`: HDD/SSD one-click health & tuning workflows with safety guards.
+//! - `native_io` (Windows): Win32 IOCP direct-I/O benchmark engine.
+
 use crate::{
     core::{lock, Core, JobRequest},
     model::Disk,
     platform, process,
 };
+
 use chrono::Utc;
 use serde_json::{json, Value};
 #[cfg(windows)]
