@@ -2137,6 +2137,19 @@ impl Core {
         Ok(res)
     }
 
+    pub fn analyze_space_with_options(
+        &self,
+        path: &str,
+        options: crate::space_map::SpaceScanOptions,
+    ) -> Result<Value, String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err("Path cannot be empty.".into());
+        }
+        let report = crate::space_map::analyze_space(std::path::Path::new(trimmed), options)?;
+        serde_json::to_value(report).map_err(|e| e.to_string())
+    }
+
     pub fn analyze_space_breakdown(
         &self,
         path: &str,
@@ -2144,20 +2157,15 @@ impl Core {
         top_limit: usize,
         same_filesystem: bool,
     ) -> Result<Value, String> {
-        let trimmed = path.trim();
-        if trimmed.is_empty() {
-            return Err("Path cannot be empty.".into());
-        }
-        let report = crate::space_map::analyze_space(
-            std::path::Path::new(trimmed),
+        self.analyze_space_with_options(
+            path,
             crate::space_map::SpaceScanOptions {
                 max_depth,
                 top_limit,
                 same_filesystem,
                 ..Default::default()
             },
-        )?;
-        serde_json::to_value(report).map_err(|e| e.to_string())
+        )
     }
 
     pub fn analyze_dev_workspace(
@@ -2442,6 +2450,41 @@ mod tests {
             .last()
             .unwrap()
             .contains("-d sntjmicron"));
+
+        core.shutdown();
+    }
+
+    #[test]
+    fn analyze_space_with_options_forwards_filters_safely() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("note.txt"), vec![b'x'; 256]).unwrap();
+        std::fs::write(tmp.path().join("video.mp4"), vec![b'y'; 4096]).unwrap();
+
+        let core = Core::new(Config {
+            smartctl: PathBuf::from("smartctl"),
+            data_dir: data_dir.path().to_path_buf(),
+            snapshot_dir: Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")),
+        })
+        .unwrap();
+
+        assert!(core
+            .analyze_space_with_options("   ", crate::space_map::SpaceScanOptions::default())
+            .is_err());
+        let val = core
+            .analyze_space_with_options(
+                &tmp.path().to_string_lossy(),
+                crate::space_map::SpaceScanOptions {
+                    min_file_bytes: Some(1024),
+                    category_filter: Some("media".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(val["file_count"], 1);
+        assert_eq!(val["deduplicated_bytes"], 4096);
+        assert_eq!(val["category_filter"], "media");
+        assert_eq!(val["min_file_bytes"], 1024);
 
         core.shutdown();
     }
