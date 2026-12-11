@@ -2519,4 +2519,30 @@ mod tests {
         assert!(validate_options("defrag", &json!({"mode": "defrag"})).is_ok());
         assert!(validate_options("defrag", &json!({"mode": "consolidate"})).is_ok());
     }
+
+    #[test]
+    fn validate_options_covers_benchmark_recovery_autopilot_and_builders() {
+        assert!(validate_options("surface", &json!("not-an-object")).is_err());
+        assert!(validate_options("unknown_kind", &json!({})).is_err());
+
+        assert!(validate_options("autopilot", &json!({"profile": "auto"})).is_ok());
+        assert!(validate_options("autopilot", &json!({"profile": "aggressive"})).is_err());
+
+        assert!(
+            validate_options("recovery", &json!({"mode": "quick", "size_mib": "auto"})).is_ok()
+        );
+        assert!(validate_options("recovery", &json!({"mode": "dev", "size_mib": 1024})).is_ok());
+        assert!(
+            validate_options("recovery", &json!({"mode": "invalid", "size_mib": 1024})).is_err()
+        );
+
+        let surf = surface_options("read_scan", Some(true));
+        assert!(validate_options("surface", &surf).is_ok());
+        assert!(validate_options("surface", &surface_options("data_refresh", None)).is_ok());
+
+        let mut bench = benchmark_options("nvme", "read", 256, 1);
+        assert!(validate_options("benchmark", &bench).is_ok());
+        bench["row"] = json!("NON_EXISTENT_ROW");
+        assert!(validate_options("benchmark", &bench).is_err());
+    }
 }
