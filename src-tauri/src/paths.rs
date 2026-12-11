@@ -259,4 +259,32 @@ mod tests {
         let picked = resolve_smartctl(None, None, Some(&dev_bin));
         assert!(picked.is_file() || picked == crate::platform::discover_smartctl());
     }
+
+    #[test]
+    fn storage_paths_errors_env_override_and_verbatim_edge_cases() {
+        let missing_exe = resolve_storage_paths(None, None, None, true, None, None).unwrap_err();
+        assert!(missing_exe.contains("executable folder"));
+
+        let missing_local = resolve_storage_paths(None, None, None, false, None, None).unwrap_err();
+        assert!(missing_local.contains("local data folder"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let wv_override = dir.path().join("custom-webview");
+        let resolved = resolve_storage_paths(
+            Some(dir.path()),
+            None,
+            None,
+            true,
+            None,
+            Some(wv_override.clone()),
+        )
+        .unwrap();
+        assert_eq!(resolved.webview_data_dir, Some(wv_override));
+
+        let plain = dir.path().join("sub").join("file");
+        assert_eq!(strip_verbatim_prefix(plain.clone()), plain);
+
+        let user_dir = default_user_data_dir();
+        assert!(!user_dir.as_os_str().is_empty());
+    }
 }
