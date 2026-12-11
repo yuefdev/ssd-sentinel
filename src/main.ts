@@ -40,7 +40,6 @@ import {
 } from "./i18n";
 import {
   alignmentDescription,
-  bytes,
   canStart,
   canMaintain,
   canOptimizeSystem,
@@ -56,7 +55,6 @@ import {
   evaluateBenchmarkSpeed,
   filterDeletedApps,
   findCompanionDrive,
-  format as f,
   formatInterface,
   formatUntouchedDays,
   hasNormalizedSmart,
@@ -73,7 +71,6 @@ import {
 import type {
   AppState,
   BatchRestoreResult,
-  Block,
   DevWorkspaceAnalysis,
   Disk,
   Event,
@@ -93,6 +90,33 @@ import type {
   TierCandidate,
   TierMoveRecord,
 } from "./types";
+import {
+  active,
+  autoSurfaceMibFor,
+  blockStatus,
+  button,
+  chart,
+  date,
+  deepRecoveryEstimateFor,
+  disabledReasonFor,
+  durationText,
+  empty,
+  fmt,
+  fmtBytes,
+  fmtVolume,
+  fullScanEstimate,
+  heading as viewHeading,
+  jobHistory,
+  jobProgress,
+  metricCard,
+  options,
+  pill,
+  recoverySourceLabel,
+  selectedVolumeFor,
+  statusText,
+  volumeSelectFor,
+  writeDisabledReasonFor,
+} from "./views/helpers";
 import "./style.css";
 import "./recovery.css";
 
@@ -222,22 +246,11 @@ const dialog = document.querySelector<HTMLDialogElement>("#confirmation")!;
 const theme =
   localStorage.getItem("sentinel-theme") === "light" ? "light" : "dark";
 document.documentElement.dataset.theme = theme;
-const fmt = (v: unknown, digits = 0) => f(v, digits, getLang());
-const fmtBytes = (v: unknown) => bytes(v, getLang());
 const syncSkipLink = () => {
   const skip = document.querySelector<HTMLAnchorElement>(".skip-link");
   if (skip) skip.textContent = L("İçeriğe geç", "Skip to content");
 };
 syncSkipLink();
-const date = (v: string | null | undefined) =>
-  v
-    ? new Date(v).toLocaleString(localeTag(getLang()), {
-        day: "2-digit",
-        month: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-      })
-    : L("Henüz okunmadı", "Not read yet");
 const disk = () => state?.disks.find((d) => d.id === selected);
 const isPortableEdition = () =>
   !!(
@@ -245,44 +258,6 @@ const isPortableEdition = () =>
     updateStatus?.portable ||
     updateStatus?.asset_kind === "portable_zip"
   );
-const recoverySourceLabel = (src: string, lang: Lang): string =>
-  (
-    {
-      vss_shadow: L("Gölge kopya (VSS)", "VSS shadow copy", lang),
-      installer_cache: L("Kurulum önbelleği", "Installer cache", lang),
-      recycle_bin: L("Geri Dönüşüm Kutusu", "Recycle Bin", lang),
-      mft_resident: L("Dosya tablosu ($MFT)", "File table ($MFT)", lang),
-      mft_nonresident: L("Dosya kümeleri ($MFT)", "File clusters ($MFT)", lang),
-      usn_journal: L("Silinme günlüğü ($UsnJrnl)", "Deletion journal ($UsnJrnl)", lang),
-      indx_slack: L("Klasör kaydı ($I30)", "Directory record ($I30)", lang),
-      carved: L("Derin tarama", "Deep scan", lang),
-    } as Record<string, string>
-  )[src] ?? src;
-const active = (job: Job | null | undefined) =>
-  !!job && ["preparing", "running", "cancelling"].includes(job.status);
-const pill = (label: string, type = "") =>
-  `<span class="pill ${type}">${e(label)}</span>`;
-const statusText = (s: string) =>
-  ({
-    ok: L("Normal", "Normal"),
-    warning: L("İnceleme önerilir", "Attention advised"),
-    critical: L("Kritik", "Critical"),
-    unknown: L("Bilinmiyor", "Unknown"),
-    completed: L("Tamamlandı", "Completed"),
-    cancelled: L("İptal edildi", "Cancelled"),
-    failed: L("Tamamlanamadı", "Failed"),
-    running: L("Çalışıyor", "Running"),
-    preparing: L("Hazırlanıyor", "Preparing"),
-    cancelling: L("Durduruluyor", "Stopping"),
-  })[s] ?? s;
-const button = (
-  action: string,
-  title: string,
-  ico: string,
-  cls = "",
-  disabled = false,
-) =>
-  `<button type="button" data-action="${action}" class="button ${cls}" ${disabled ? "disabled" : ""}>${icon(ico)}<span>${title}</span></button>`;
 const currentJob = (kind: string) =>
   viewedJob?.kind === kind && viewedJob.disk_id === selected
     ? viewedJob
@@ -290,8 +265,6 @@ const currentJob = (kind: string) =>
       ? state.job
       : null;
 const recoveryJob = () => currentJob("recovery") ?? recoveryHistory.find((job) => job.disk_id === selected) ?? null;
-const empty = (title: string, detail: string, ico = "info") =>
-  `<div class="empty-state">${icon(ico)}<h3>${e(title)}</h3><p>${e(detail)}</p></div>`;
 
 function toast(rawText: string, error = false) {
   const text = translateBackendError(rawText, getLang());
@@ -301,33 +274,6 @@ function toast(rawText: string, error = false) {
   window.setTimeout(() => {
     if (node.textContent === text) node.className = "";
   }, 6500);
-}
-
-function chart(
-  points: (number | null)[],
-  colour = "var(--accent)",
-  label = L("Ölçüm geçmişi", "Measurement history"),
-): string {
-  const known = points.flatMap((v, i) =>
-    v === null || !Number.isFinite(v) ? [] : [{ v, i }],
-  );
-  if (!known.length)
-    return `<div class="chart-empty">${L("Henüz ölçüm yok", "No measurements yet")}</div>`;
-  const min = Math.min(...known.map((p) => p.v)),
-    max = Math.max(...known.map((p) => p.v));
-  const y = (v: number) => 90 - ((v - min) / Math.max(1, max - min)) * 65;
-  const x = (i: number) => 12 + (i / Math.max(1, points.length - 1)) * 576;
-  const commands: string[] = [];
-  let pen = false;
-  points.forEach((v, i) => {
-    if (v === null || !Number.isFinite(v)) {
-      pen = false;
-      return;
-    }
-    commands.push(`${pen ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`);
-    pen = true;
-  });
-  return `<svg class="line-chart" viewBox="0 0 600 110" preserveAspectRatio="none" role="img" aria-label="${e(label)}"><path d="M0 25h600M0 55h600M0 90h600" class="chart-grid"/><path d="${commands.join(" ")}" stroke="${colour}" stroke-width="2.5" fill="none" vector-effect="non-scaling-stroke"/>${known.length === 1 ? `<circle cx="${x(known[0].i)}" cy="${y(known[0].v)}" r="3" fill="${colour}"/>` : ""}</svg>`;
 }
 
 function navItem([key, title, ico]: [Page, string, string]): string {
@@ -369,16 +315,13 @@ function header(d?: Disk): string {
   return `<header class="toolbar"><div class="breadcrumb">${L("Depolama", "Storage")} <span>/</span> <strong>${e(pageTitle)}</strong></div><div class="toolbar-actions"><span class="connection ${state?.source === "replay" ? "recorded" : state?.stale ? "stale" : ""}"><i></i>${state?.source === "replay" ? L("Kaydedilmiş ölçüm", "Snapshot replay") : state?.stale ? L("Ölçüm güncel değil", "Stale telemetry") : L("Canlı izleme", "Live monitoring")}</span>${guardBtn}<button type="button" class="icon-button notification-button" data-goto="history" aria-label="${L("Uyarıları aç", "Open alerts")}">${icon("bell")}${warnings ? "<i></i>" : ""}</button><span class="toolbar-divider"></span><button type="button" class="button compact accent-outline toolbar-recovery-btn ${page === "recovery" ? "toggled" : ""}" data-goto="recovery">${icon("recover")}<span>${L("Dosya Kurtar", "File Recovery")}</span></button>${!state?.admin && state?.source === "live" ? button("elevate", L("Yönetici olarak aç", "Run as Admin"), "lock", "compact primary", pending) : ""}${button("refresh", state?.updating ? L("Okunuyor…", "Reading…") : L("Yenile", "Refresh"), "refresh", "compact", pending || !!state?.updating)}${button("export", L("Rapor al", "Export JSON"), "export", "compact quiet", !d)}${button("export-html", "HTML", "export", "compact quiet", !d)}</div></header>`;
 }
 
-function heading(
+const heading = (
   d: Disk,
   kicker: string,
   title: string,
   subtitle: string,
   extra = "",
-): string {
-  const typeLabel = translateDiskType(d.type, getLang());
-  return `<div class="page-heading"><div><div class="eyebrow">${e(kicker)}</div><h1>${e(title)}</h1><p>${e(subtitle)}</p></div><div class="heading-meta">${extra || `${pill(typeLabel)}<span>${icon("clock")}${date(state?.updated_at)}</span>`}</div></div>`;
-}
+) => viewHeading(d, kicker, title, subtitle, extra, state?.updated_at);
 
 function forecastCard(d: Disk): string {
   const lang = getLang();
@@ -568,74 +511,9 @@ function startGuide(d: Disk, status: string): string {
   </section>`;
 }
 
-function selectedVolume(d: Disk) {
-  const l = letter || d.volumes[0]?.letter || "";
-  return d.volumes.find((v) => v.letter === l) ?? null;
-}
-
-/** Mirrors `jobs::auto_budget_mib` so the UI can explain what the core will pick. */
-function autoSurfaceMib(mode: string, d: Disk): number {
-  const free = selectedVolume(d)?.free_bytes ?? null;
-  const isHdd = d.type.includes("HDD");
-  const wanted = ["physical_scan", "magnetic_refresh", "bad_zone_isolate"].includes(mode)
-    ? 256
-    : mode === "data_refresh" && !isHdd
-      ? 256
-      : 1024;
-  const writes = ["data_refresh", "magnetic_refresh", "bad_zone_isolate"].includes(mode);
-  return writes && free != null
-    ? Math.max(64, Math.min(wanted, Math.floor(free / 10 / 1048576)))
-    : wanted;
-}
-
-function durationText(minutes: number): string {
-  const lang = getLang();
-  if (minutes < 1) return L("1 dakikadan az", "Under 1 min", lang);
-  if (minutes < 60) return `~${Math.round(minutes)} ${L("dk", "min", lang)}`;
-  const hrs = (minutes / 60).toFixed(1);
-  return lang === "en" ? `~${hrs} hrs` : `~${hrs.replace(".", ",")} saat`;
-}
-
-/** Sequential full-surface read speed assumptions (1 MiB unbuffered, QD1). */
-function fullScanEstimate(d: Disk): string {
-  const cap = Number(d.metrics.capacity_bytes) || 0;
-  if (!cap) return L("Diskin tamamı baştan sona okunur.", "Reads the entire drive sequentially.");
-  const isHdd = d.type.includes("HDD");
-  const nvme = /nvme/i.test(`${d.type} ${d.interface ?? ""}`);
-  const mbps = isHdd ? 140 : nvme ? 1500 : 480;
-  return L(
-    `Diskin tamamı (${fmtBytes(cap)}) baştan sona sektör sektör okunur · tahmini ${durationText(cap / 1e6 / mbps / 60)}. Yazma yapmaz, istediğiniz an durdurabilirsiniz.`,
-    `Reads the entire drive (${fmtBytes(cap)}) sector by sector · est. ${durationText(cap / 1e6 / mbps / 60)}. Read-only; stop anytime.`,
-  );
-}
-
-function deepRecoveryEstimate(d: Disk): string {
-  const free = selectedVolume(d)?.free_bytes;
-  if (!free) return L("Boş alan dosya imzalarına göre taranır.", "Scans unallocated space for file signatures.");
-  const scanBytes = Math.min(free, 512 * 1024 ** 3);
-  const isHdd = d.type.includes("HDD");
-  const nvme = /nvme/i.test(`${d.type} ${d.interface ?? ""}`);
-  const mbps = isHdd ? 120 : nvme ? 900 : 400;
-  return L(
-    `En fazla ${fmtBytes(scanBytes)} boş alan taranır · tahmini ${durationText(scanBytes / 1e6 / mbps / 60)}`,
-    `Scans up to ${fmtBytes(scanBytes)} of unallocated space · est. ${durationText(scanBytes / 1e6 / mbps / 60)}`,
-  );
-}
-
-function fmtVolume(v?: string | null): string {
-  const s = (v ?? "").trim();
-  if (!s) return "";
-  return s.startsWith("/") ? s : `${s.replace(/:$/, "")}:`;
-}
-
-function metricCard(
-  label: string,
-  value: string,
-  detail: string,
-  ico: string,
-): string {
-  return `<article class="card metric-card"><div class="metric-label">${icon(ico)}${label}</div><strong class="metric-value">${value}</strong><p>${detail}</p></article>`;
-}
+const selectedVolume = (d: Disk) => selectedVolumeFor(d, letter);
+const autoSurfaceMib = (mode: string, d: Disk) => autoSurfaceMibFor(mode, d, letter);
+const deepRecoveryEstimate = (d: Disk) => deepRecoveryEstimateFor(d, letter);
 
 function smartView(d: Disk): string {
   const lang = getLang();
@@ -661,64 +539,14 @@ function smartView(d: Disk): string {
   <div class="smart-layout"><article class="card smart-card"><div class="table-tools"><label class="search-field">${icon("search")}<input id="smart-search" type="search" placeholder="${L("Alan adı, ID veya ham değer ara…", "Search attribute name, ID, or raw value…")}" value="${e(search)}" aria-label="${L("SMART alanlarında ara", "Search SMART attributes")}"></label><select id="smart-filter" aria-label="${L("SMART durum filtresi", "SMART level filter")}"><option value="all" ${filter === "all" ? "selected" : ""}>${L("Tüm alanlar", "All attributes")}</option><option value="warnings" ${filter !== "all" ? "selected" : ""}>${L("Uyarı ve bilgiler", "Warnings & notices")}</option></select>${hasNormalized ? `<button class="button compact ${advanced ? "toggled" : ""}" data-action="advanced">${icon("settings")}${L("Gelişmiş", "Advanced")}</button>` : ""}</div><div class="table-wrap"><table class="smart-table"><thead><tr><th>${L("Durum", "Status")}</th><th>${L("SMART alanı", "SMART attribute")}</th><th><button data-action="sort-raw">${L("Ham değer", "Raw value")} ${sort === "raw-desc" ? "↓" : sort === "raw-asc" ? "↑" : "↕"}</button></th>${showAdv ? `<th>${L("Güncel", "Current")}</th><th>${L("En kötü", "Worst")}</th><th>${L("Eşik", "Thresh")}</th>` : ""}</tr></thead><tbody>${rows.map(({ r, tName }) => `<tr class="${activeEntry?.r.id === r.id ? "highlighted" : ""}"><td><i class="dot ${r.level}"></i><span class="sr-only">${e(statusText(r.level))}</span></td><td><button type="button" data-field="${e(r.id)}"><strong>${e(tName)}</strong><small>${e(r.id)} <span>·</span> ${e(r.original)}</small></button></td><td class="mono raw">${e(r.raw)}</td>${showAdv ? `<td class="mono">${fmt(r.value)}</td><td class="mono">${fmt(r.worst)}</td><td class="mono">${fmt(r.threshold)}</td>` : ""}</tr>`).join("") || `<tr><td colspan="${showAdv ? 6 : 3}">${L("Aramanızla eşleşen alan bulunamadı.", "No matching SMART attributes found.")}</td></tr>`}</tbody></table></div><footer class="table-footer"><span>${rows.length} / ${d.smart.length} ${L("alan", "attributes")}</span><span>${hasNormalized ? L("Ham sayılar kayıpsız gösterilir", "Raw hardware values shown unrounded") : L("NVMe ham sayaçları (normalize eşik kullanılmaz)", "NVMe raw counters (no normalized thresholds)")}</span></footer></article><aside class="smart-inspector card">${activeEntry ? `<div class="inspector-icon">${icon("info")}</div><div class="eyebrow">${L("ALAN AÇIKLAMASI", "ATTRIBUTE DETAIL")}</div><h2>${e(activeEntry.tName)}</h2><p>${e(activeEntry.tDesc)}</p><dl><dt>${L("Ham değer", "Raw value")}</dt><dd class="mono">${e(activeEntry.r.raw)}</dd><dt>${L("Alan kimliği", "Attribute ID")}</dt><dd class="mono">${e(activeEntry.r.id)}</dd><dt>${L("Durum", "Status")}</dt><dd>${pill(statusText(activeEntry.r.level), activeEntry.r.level)}</dd></dl><div class="tip">${icon("shield")}${L("Bir sayacın geçmiş toplamı, yeni bir arıza oluştuğu anlamına gelmez. Değişimleri geçmişten izleyin.", "A historical counter total does not always indicate new damage. Watch trends over time in History.")}</div>` : empty(L("SMART alanı yok", "No SMART attributes"), L("Aygıt veri bildirmedi.", "The device reported no SMART rows."))}</aside></div>`;
 }
 
-function options(
-  id: string,
-  label: string,
-  entries: [string | number, string][],
-  value: string | number,
-  extraAttrs = "",
-): string {
-  return `<label class="form-field"><span>${label}</span><select id="${id}" ${extraAttrs}>${entries.map(([k, v]) => `<option value="${e(k)}" ${String(k) === String(value) ? "selected" : ""}>${e(v)}</option>`).join("")}</select></label>`;
-}
-function volumeSelect(
+const volumeSelect = (
   d: Disk,
   id = "target-volume",
   label = L("Hedef bölüm", "Target volume"),
   extraAttrs = "",
-): string {
-  return options(
-    id,
-    label,
-    d.volumes.length
-      ? d.volumes.map((v) => [
-          v.letter,
-          `${fmtVolume(v.letter)} ${v.label || L("Yerel Disk", "Local Disk")} · ${fmtBytes(v.free_bytes)} ${L("boş", "free")}`,
-        ])
-      : [["", L("Eşleşen bölüm yok", "No mapped volume")]],
-    letter,
-    extraAttrs,
-  );
-}
-function jobProgress(job: Job | null): string {
-  return job
-    ? `<div class="job-progress ${job.status}"><div><span>${active(job) ? '<i class="live-dot"></i>' : icon(job.status === "completed" ? "check" : "info")}<strong>${e(statusText(job.status))}</strong></span><b>${job.progress}%</b></div><progress max="100" value="${job.progress}" aria-label="${L("İş ilerlemesi", "Job progress")}"></progress><p>${e(translateJobPhase(job.phase, getLang()))}</p>${job.error ? `<p class="error-text">${e(translateBackendError(job.error, getLang()))}</p>` : ""}${job.cleanup_error ? `<p class="error-text">${e(translateBackendError(job.cleanup_error, getLang()))}</p>` : ""}</div>`
-    : "";
-}
-function disabledReason(d: Disk): string {
-  if (state?.source === "replay")
-    return L("Kayıt modundasınız. Canlı disk işlemleri kapalı.", "Snapshot replay active. Live disk actions are disabled.");
-  if (state?.stale)
-    return L("Disk bilgisi güncel değil. Önce SMART verilerini yenileyin.", "Telemetry is stale. Refresh SMART data first.");
-  if (state?.busy)
-    return L("Başka bir okuma / disk işlemi sürüyor.", "Another read or disk operation is in progress.");
-  if (d.read_incomplete)
-    return L("Bu disk için SMART okuma tamamlanamadı (yönetici izni veya denetleyici erişimi gerekli).", "SMART read for this disk was incomplete (administrator rights or controller access required).");
-  if (!canStart(state, d))
-    return mappingDisabledReason(state, d, getLang());
-  return "";
-}
-
-function writeDisabledReason(d: Disk): string {
-  const base = disabledReason(d);
-  if (base) return base;
-  if (isWriteLocked(state)) {
-    return L(
-      "Salt-okunur koruma etkin. Yazma işlemi için üst çubuktan kilidi açın.",
-      "Read-Only Guard is active. Unlock write mode in the top bar first.",
-    );
-  }
-  return "";
-}
+) => volumeSelectFor(d, letter, id, label, extraAttrs);
+const disabledReason = (d: Disk) => disabledReasonFor(d, state);
+const writeDisabledReason = (d: Disk) => writeDisabledReasonFor(d, state);
 
 function performanceView(d: Disk): string {
   const lang = getLang();
@@ -1960,20 +1788,6 @@ function surfaceView(d: Disk): string {
         : ""
   }${job?.damaged_files.length ? `<div class="damaged-files"><h3>${L("Okunamayan / Hasarlı LBA ile Çakışan Dosyalar", "Files Overlapping Unreadable / Damaged LBAs", lang)}</h3>${job.damaged_files.map((v) => `<p><code>${e(v.path)}</code><span>${e(translateBackendError(v.error, lang))}</span></p>`).join("")}</div>` : ""}</article></div></div>${jobHistory(surfaceHistory, "surface")}`;
 }
-const blockStatus = (b: Block) =>
-  ({
-    fast: L("Hızlı", "Fast"),
-    normal: L("Normal", "Normal"),
-    slow: L("Yavaş", "Slow"),
-    warning: L("Gecikmeli", "Delayed"),
-    bad: L("Okuma hatası", "Read error"),
-  })[b.status] ?? L("Ölçülmedi", "Pending");
-
-function jobHistory(jobs: Job[], kind: string): string {
-  const lang = getLang();
-  return `<article class="card saved-jobs"><div class="section-title"><div><h2>${kind === "benchmark" ? L("Önceki hız testleri", "Previous benchmarks", lang) : L("Önceki doğrulamalar", "Previous surface scans", lang)}</h2><p>${L("Son 20 yerel sonuç", "Latest 20 local runs", lang)}</p></div>${button(`export-${kind}`, L("Dışa aktar", "Export", lang), "export", "compact", !jobs.length)}</div>${jobs.length ? `<div class="table-wrap"><table><thead><tr><th>${L("Tarih", "Date", lang)}</th><th>${L("Hedef", "Target", lang)}</th><th>${L("Durum", "Status", lang)}</th><th>${L("Mod", "Mode", lang)}</th><th></th></tr></thead><tbody>${jobs.map((j) => `<tr><td>${date(j.started_at)}</td><td>${e(fmtVolume(j.letter))} · ${e(j.model)}</td><td>${pill(statusText(j.status), j.status === "completed" ? "ok" : j.status === "failed" ? "warning" : "")}</td><td>${j.options?.profile === "slc" ? `SLC · ${e(j.options.write_budget_gib)} GiB` : e(j.options?.mode)}</td><td><button class="text-button" data-view-job="${e(j.id)}" data-kind="${kind}">${L("İncele", "Inspect", lang)} ${icon("arrow")}</button></td></tr>`).join("")}</tbody></table></div>` : `<div class="inline-empty">${icon("history")}${L("Henüz kaydedilmiş bir test yok.", "No recorded runs yet.", lang)}</div>`}</article>`;
-}
-
 function recoveryAppsPanel(job: Job): string {
   const lang = getLang();
   const apps = job.deleted_apps ?? [];
