@@ -96,8 +96,8 @@ Phase 2 reduces friction for external contributors across the ~61k-line codebase
 
 - [ ] **Split single crate into a Cargo workspace**:
   - `crates/sentinel-core`, `crates/sentinel-win`, `crates/sentinel-linux`, `crates/sentinel-cli`, `crates/sentinel-gui`, replacing inline `#[cfg(...)]` blocks with explicit platform traits.
-- [ ] **Decompose oversized Rust & TypeScript files**:
-  - Split `recovery.rs` (`7.1k` lines), `forensics.rs` (`5.1k`), `media_repair.rs` (`4.1k`), `tiering.rs` (`3.7k`), `surface_heal.rs` (`3.6k`), `src/main.ts` (`4.6k`), and `src/style.css` (`4.9k`) into focused submodules.
+- [x] **Decompose oversized Rust & TypeScript files**:
+  - Split monolith Rust modules into focused submodule directories (`recovery/`, `forensics/`, `media_repair/`, `tiering/`, `surface_heal/`, `dev_workspace/`, `nvme_ioctl/`, `monitor/`, `space_map/`, `exporter/`, `cli/`), split `src/style.css` into `src/styles/*.css`, and extracted frontend renderers from `src/main.ts` into `src/views/*.ts`.
 - [ ] **Migrate to keyed multi-language localization (`fluent-templates` / `rust-i18n`)**:
   - Replace inline `L(tr, en)` and `i18n_backend_data.ts` regex translation with JSON/FTL locale catalogs, store structured event codes in `store.rs`, and open community translations (`de`, `es`, `fr`, `ja`, `zh-CN`, etc.) via Weblate/Crowdin.
 
@@ -106,15 +106,15 @@ Phase 2 reduces friction for external contributors across the ~61k-line codebase
 ## Phase 3 (`v2.0.0`) — Proactive Monitoring, Native Linux `ioctl` & CoW Intelligence
 
 - [x] **Headless Background Daemon & Webhook / Prometheus Monitoring (`--cli watch` / `--cli exporter`)**:
-  - Lightweight background watcher (`src-tauri/src/monitor.rs`) with state-transition + cooldown deduplication, recovery notifications (`--notify-recovery`), strict HTTP/HTTPS URL validation, graceful `SIGINT`/`SIGTERM`/Ctrl-C shutdown, and Discord/Telegram/Slack/ntfy/Gotify/generic webhooks; plus zero-HTTP-crate Prometheus `/metrics` & `/healthz` exporter (`src-tauri/src/exporter.rs`), systemd user units (`ssd-sentinel-{watch,exporter}.service`), and `packaging/monitoring/grafana-dashboard.json`.
-- [x] **Native Linux NVMe & ATA `ioctl` SMART (`smartctl`-free Linux telemetry) (`src-tauri/src/nvme_ioctl.rs`, `platform_linux.rs`, `linux_priv.rs`, `core.rs`)**:
-  - Direct read-only `NVME_IOCTL_ADMIN_CMD` (`0x02` Get Log Page `0x02` SMART/Health + `0x01`/`0x06` Error/Self-Test logs + Identify Controller/Namespace) and `SG_IO` (`0x2285`) ATA PASS-THROUGH(16) SMART Read Data (`0xB0`/`0xD0`), SMART Read Thresholds (`0xB0`/`0xD1`), SMART Return Status (`0xB0`/`0xDA`), Identify (`0xEC`), and 512-byte checksum validation inside `nvme_ioctl.rs`, `platform_linux.rs`, and `linux_priv.rs` with strict `S_IFBLK` / block-node validation while retaining `smartctl` (and `usb_bridge`) fallback for USB/RAID bridges and unprivileged environments.
-- [x] **Reflink (`FICLONE`), Hardlink & Btrfs Subvolume Awareness (`src-tauri/src/cow_fs.rs`, `tiering.rs` & `dev_workspace.rs`)**:
+  - Lightweight background watcher (`src-tauri/src/monitor/`) with state-transition + cooldown deduplication, recovery notifications (`--notify-recovery`), strict HTTP/HTTPS URL validation, graceful `SIGINT`/`SIGTERM`/Ctrl-C shutdown, and Discord/Telegram/Slack/ntfy/Gotify/generic webhooks; plus zero-HTTP-crate Prometheus `/metrics` (`ssd_sentinel_build_info`, per-drive health/temp/TBW gauges) & `/healthz` exporter (`src-tauri/src/exporter/`), systemd user units (`ssd-sentinel-{watch,exporter}.service`), and `packaging/monitoring/grafana-dashboard.json`.
+- [x] **Native Linux NVMe & ATA `ioctl` SMART (`smartctl`-free Linux telemetry) (`src-tauri/src/nvme_ioctl/`, `platform_linux.rs`, `linux_priv.rs`, `core.rs`)**:
+  - Direct read-only `NVME_IOCTL_ADMIN_CMD` (`0x02` Get Log Page `0x02` SMART/Health + `0x01`/`0x06` Error/Self-Test logs + Identify Controller/Namespace) and `SG_IO` (`0x2285`) ATA PASS-THROUGH(16) SMART Read Data (`0xB0`/`0xD0`), SMART Read Thresholds (`0xB0`/`0xD1`), SMART Return Status (`0xB0`/`0xDA`), Identify (`0xEC`), and 512-byte checksum validation inside `nvme_ioctl/`, `platform_linux.rs`, and `linux_priv.rs` with strict `S_IFBLK` / block-node validation while retaining `smartctl` (and `usb_bridge`) fallback for USB/RAID bridges and unprivileged environments.
+- [x] **Reflink (`FICLONE`), Hardlink & Btrfs Subvolume Awareness (`src-tauri/src/cow_fs.rs`, `tiering/` & `dev_workspace/`)**:
   - Inspect `st_nlink > 1` (and Win32 `BY_HANDLE_FILE_INFORMATION` on Windows), deduplicate `(dev, ino)` inode byte counts, detect Btrfs subvolume boundaries (`BTRFS_SUPER_MAGIC` / `ino == 256`), and probe CoW reflink (`FICLONE`) capability before calculating reclaimable space or relocating directories.
 - [x] **Automatic USB-SATA / USB-NVMe `smartctl` `-d` Bridge Auto-Probing & SQLite Cache (`src-tauri/src/usb_bridge.rs`, `store.rs`, `core.rs`)**:
   - Ordered probing across `sat`, `sat,12`, `sntjmicron`, `sntrealtek`, `sntasmedia`, `usbjmicron`, `usbcypress`, `usbsunplus` with TTL-backed SQLite caching (`usb_bridge_cache`) and automatic invalidation fallback.
-- [x] **Read-Only Space Breakdown (`src-tauri/src/space_map.rs`, `--cli space`)**:
-  - Fast strictly read-only parallel space analyzer & bounded-depth treemap builder reusing `cow_fs::HardlinkTracker` `(dev, ino)` deduplication, `--same-fs` mount/Btrfs subvolume boundary detection, non-following symlink loop protection, top largest directories/files ranking, and extension/category breakdown (`--cli space --path <DIR> --depth <N> --top <N> --same-fs --json`).
+- [x] **Read-Only Space Breakdown & Native GUI Tab (`src-tauri/src/space_map/`, `--cli space`, `native_gui/views/space.rs`)**:
+  - Fast strictly read-only parallel space analyzer & bounded-depth treemap builder reusing `cow_fs::HardlinkTracker` `(dev, ino)` deduplication, `--same-fs` mount/Btrfs subvolume boundary detection, non-following symlink loop protection, top largest directories/files ranking, `--min-size` and `--category` filters, extension/category breakdown, and integrated Linux `native_gui` Space Map tab (`Tab::Space`).
 
 ---
 
