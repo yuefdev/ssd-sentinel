@@ -387,6 +387,7 @@ pub fn post_webhook_json(url: &ParsedWebhookUrl, payload: &Value) -> Result<(), 
     {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))
+            .max_redirects(0)
             .http_status_as_error(false)
             .build()
             .new_agent();
@@ -518,6 +519,15 @@ fn winhttp_post_json(url: &ParsedWebhookUrl, body: &[u8]) -> Result<(), String> 
     });
     if req.0.is_null() {
         return Err("WinHttpOpenRequest failed for webhook request".into());
+    }
+    let mut redirect_policy: u32 = 0; // WINHTTP_OPTION_REDIRECT_POLICY_NEVER
+    unsafe {
+        windows_sys::Win32::Networking::WinHttp::WinHttpSetOption(
+            req.0,
+            88, // WINHTTP_OPTION_REDIRECT_POLICY
+            (&mut redirect_policy as *mut u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
     }
 
     let hdr = wide("Content-Type: application/json\r\n");
