@@ -14,6 +14,9 @@ pub(super) fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
     if !hex.len().is_multiple_of(2) {
         return Err("Kurtarma verisi uzunluğu geçersiz.".into());
     }
+    if !hex.is_ascii() {
+        return Err("Kurtarma verisi çözümlenemedi.".to_owned());
+    }
     let mut out = Vec::with_capacity(hex.len() / 2);
     for i in (0..hex.len()).step_by(2) {
         let byte = u8::from_str_radix(&hex[i..i + 2], 16)
@@ -74,4 +77,20 @@ pub(super) fn decode_utf16le(bytes: &[u8]) -> String {
         .take_while(|&w| w != 0)
         .collect();
     String::from_utf16_lossy(&words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_hex_rejects_non_ascii_without_panic_and_roundtrips_valid_hex() {
+        let sample = b"\x00\x7f\x80\xffhello";
+        let encoded = encode_hex(sample);
+        assert_eq!(decode_hex(&encoded).unwrap(), sample);
+        assert!(decode_hex("ağb").is_err());
+        assert!(decode_hex("ğğ").is_err());
+        assert!(decode_hex("abc").is_err());
+        assert!(decode_hex("zzzz").is_err());
+    }
 }
