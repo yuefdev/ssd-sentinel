@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { setLang } from "../src/i18n.ts";
 import {
   active,
+  date,
   disabledReasonFor,
   fmt,
   fmtBytes,
@@ -120,6 +121,9 @@ test("view helpers format volumes, badges, option buttons, and write guards", ()
   setLang("en");
   assert.equal(fmt(1234), "1,234");
   assert.equal(fmtBytes(1000), "1 KB");
+  assert.equal(date("not-a-date"), "Not read yet");
+  assert.equal(date(null), "Not read yet");
+  assert.notEqual(date("2026-12-10T10:00:00Z"), "Not read yet");
   assert.equal(fmtVolume("C"), "C:");
   assert.equal(fmtVolume("/mnt/data"), "/mnt/data");
   assert.equal(active(null), false);
