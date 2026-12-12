@@ -1581,8 +1581,12 @@ impl Core {
         let auto_check_updates = self.auto_check_updates.load(Ordering::SeqCst);
         let lang = lock(&self.language).clone();
         std::fs::create_dir_all(&self.config.data_dir).map_err(|e| e.to_string())?;
-        let temp = self.config.data_dir.join("preferences.json.tmp");
-        std::fs::write(
+        let temp = self.config.data_dir.join(format!(
+            "preferences.{}.{}.tmp",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        if let Err(e) = std::fs::write(
             &temp,
             json!({
                 "minimise_to_tray": minimise,
@@ -1592,10 +1596,14 @@ impl Core {
                 "language": lang
             })
             .to_string(),
-        )
-        .map_err(|e| e.to_string())?;
-        std::fs::rename(&temp, self.config.data_dir.join("preferences.json"))
-            .map_err(|e| e.to_string())?;
+        ) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e.to_string());
+        }
+        if let Err(e) = std::fs::rename(&temp, self.config.data_dir.join("preferences.json")) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e.to_string());
+        }
         Ok(())
     }
 
@@ -2512,5 +2520,42 @@ mod tests {
             Some("/mnt/data".into())
         );
         assert_eq!(Core::resolve_source_volume(&disk, "relative/path"), None);
+    }
+
+    #[test]
+    fn write_preferences_uses_unique_temp_and_cleans_up_on_rename_error() {
+        let ok_dir = tempfile::tempdir().unwrap();
+        let ok_core = Core::new(Config {
+            smartctl: PathBuf::from("smartctl"),
+            data_dir: ok_dir.path().to_path_buf(),
+            snapshot_dir: None,
+        })
+        .unwrap();
+        ok_core.set_auto_check_updates(false).unwrap();
+        assert!(ok_dir.path().join("preferences.json").is_file());
+        let ok_tmps: Vec<_> = std::fs::read_dir(ok_dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(ok_tmps.is_empty());
+        ok_core.shutdown();
+
+        let err_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(err_dir.path().join("preferences.json")).unwrap();
+        let err_core = Core::new(Config {
+            smartctl: PathBuf::from("smartctl"),
+            data_dir: err_dir.path().to_path_buf(),
+            snapshot_dir: None,
+        })
+        .unwrap();
+        assert!(err_core.set_auto_check_updates(false).is_err());
+        let err_tmps: Vec<_> = std::fs::read_dir(err_dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(err_tmps.is_empty());
+        err_core.shutdown();
     }
 }
