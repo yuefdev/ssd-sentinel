@@ -188,7 +188,7 @@ pub fn plan_regions(
     let mut spans: Vec<(u64, u64, TargetKind, bool, Option<f64>)> = Vec::new();
     let mut outside = 0usize;
     for t in targets {
-        let end = t.offset + t.len.max(1);
+        let end = t.offset.saturating_add(t.len.max(1));
         if end <= vol_start || t.offset >= vol_end {
             outside += 1;
             continue;
@@ -200,7 +200,7 @@ pub fn plan_regions(
                 end.min(vol_end),
                 t.kind,
                 false,
-                t.latency_ms,
+                t.latency_ms.filter(|v| v.is_finite()),
             ));
         }
     }
@@ -210,14 +210,14 @@ pub fn plan_regions(
         }
         let worst = targets
             .iter()
-            .filter(|t| t.offset < *e && t.offset + t.len > *s)
+            .filter(|t| t.offset < *e && t.offset.saturating_add(t.len.max(1)) > *s)
             .map(|t| t.kind)
             .max()
             .unwrap_or(TargetKind::WeakSector);
         let lat = targets
             .iter()
-            .filter(|t| t.offset < *e && t.offset + t.len > *s)
-            .filter_map(|t| t.latency_ms)
+            .filter(|t| t.offset < *e && t.offset.saturating_add(t.len.max(1)) > *s)
+            .filter_map(|t| t.latency_ms.filter(|v| v.is_finite()))
             .fold(None, |acc: Option<f64>, v| {
                 Some(acc.map_or(v, |a| a.max(v)))
             });
@@ -231,7 +231,7 @@ pub fn plan_regions(
             Region {
                 lcn,
                 clusters: end_lcn.saturating_sub(lcn).max(1),
-                phys_offset: vol_start + lcn * cluster,
+                phys_offset: vol_start.saturating_add(lcn.saturating_mul(cluster)),
                 kind,
                 dead_zone: dz,
                 latency_ms: lat,
@@ -242,9 +242,12 @@ pub fn plan_regions(
     let mut merged: Vec<Region> = Vec::with_capacity(regions.len());
     for r in regions {
         if let Some(last) = merged.last_mut() {
-            if r.lcn <= last.lcn + last.clusters {
-                let end = (r.lcn + r.clusters).max(last.lcn + last.clusters);
-                last.clusters = end - last.lcn;
+            if r.lcn <= last.lcn.saturating_add(last.clusters) {
+                let end = r
+                    .lcn
+                    .saturating_add(r.clusters)
+                    .max(last.lcn.saturating_add(last.clusters));
+                last.clusters = end.saturating_sub(last.lcn);
                 last.kind = last.kind.max(r.kind);
                 last.dead_zone |= r.dead_zone;
                 last.latency_ms = match (last.latency_ms, r.latency_ms) {
@@ -536,5 +539,36 @@ mod tests {
         let max_zones = dead_zones(&near_max);
         assert_eq!(max_zones.len(), 1);
         assert_eq!(max_zones[0].1, u64::MAX);
+    }
+
+    #[test]
+    fn plan_regions_aligns_zero_length_targets_and_filters_nan_latency() {
+        let vol_start = 100 * MIB;
+        let targets = vec![
+            Target {
+                offset: vol_start + 10 * MIB,
+                len: 0,
+                kind: TargetKind::Unreadable,
+                latency_ms: Some(f64::NAN),
+            },
+            Target {
+                offset: vol_start + 11 * MIB,
+                len: 4096,
+                kind: TargetKind::WeakSector,
+                latency_ms: Some(120.5),
+            },
+            Target {
+                offset: vol_start + 12 * MIB,
+                len: 4096,
+                kind: TargetKind::WeakSector,
+                latency_ms: Some(f64::INFINITY),
+            },
+        ];
+        let (regions, outside) = plan_regions(&targets, vol_start, 50 * MIB, 4096);
+        assert_eq!(outside, 0);
+        assert_eq!(regions.len(), 1);
+        assert!(regions[0].dead_zone);
+        assert_eq!(regions[0].kind, TargetKind::Unreadable);
+        assert_eq!(regions[0].latency_ms, Some(120.5));
     }
 }
