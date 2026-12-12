@@ -98,6 +98,11 @@ pub fn render_prometheus_metrics(
         "ssd_sentinel_last_refresh_timestamp_seconds {last_refresh_unix}"
     );
 
+    let safe_duration = if scrape_duration_secs.is_finite() && scrape_duration_secs >= 0.0 {
+        scrape_duration_secs
+    } else {
+        0.0
+    };
     let _ = writeln!(
         out,
         "# HELP ssd_sentinel_scrape_duration_seconds Duration in seconds of the latest telemetry collection."
@@ -105,7 +110,7 @@ pub fn render_prometheus_metrics(
     let _ = writeln!(out, "# TYPE ssd_sentinel_scrape_duration_seconds gauge");
     let _ = writeln!(
         out,
-        "ssd_sentinel_scrape_duration_seconds {scrape_duration_secs:.6}"
+        "ssd_sentinel_scrape_duration_seconds {safe_duration:.6}"
     );
 
     let _ = writeln!(
@@ -361,5 +366,24 @@ fn emit_optional_family<F>(
     let _ = writeln!(out, "# TYPE {name} {metric_type}");
     for line in lines {
         let _ = writeln!(out, "{line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_prometheus_metrics_sanitizes_non_finite_and_negative_scrape_duration() {
+        let state = json!({ "stale": false, "disks": [] });
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -2.5] {
+            let snap = render_prometheus_metrics(&state, 55.0, 65.0, 50.0, bad, 100);
+            assert!(
+                snap.metrics_text
+                    .contains("ssd_sentinel_scrape_duration_seconds 0.000000\n"),
+                "failed for {bad}: {}",
+                snap.metrics_text
+            );
+        }
     }
 }
