@@ -15,7 +15,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, RwLock,
     },
     thread::{self, JoinHandle},
@@ -211,6 +211,37 @@ fn write_http_response(
     stream.flush()
 }
 
+const MAX_CONCURRENT_CONNECTIONS: usize = 32;
+
+struct ConnectionPermit {
+    active: Arc<AtomicUsize>,
+}
+
+impl ConnectionPermit {
+    fn try_acquire(active: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        let mut cur = active.load(Ordering::Acquire);
+        loop {
+            if cur >= max {
+                return None;
+            }
+            match active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => {
+                    return Some(Self {
+                        active: Arc::clone(active),
+                    });
+                }
+                Err(next) => cur = next,
+            }
+        }
+    }
+}
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub struct ExporterServer {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -277,12 +308,29 @@ impl ExporterServer {
 
         let accept_stop = Arc::clone(&stop);
         let accept_shared = Arc::clone(&shared);
+        let active_conns = Arc::new(AtomicUsize::new(0));
         let accept_handle = thread::spawn(move || {
             while !accept_stop.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((stream, _peer)) => {
+                    Ok((mut stream, _peer)) => {
+                        let Some(permit) = ConnectionPermit::try_acquire(
+                            &active_conns,
+                            MAX_CONCURRENT_CONNECTIONS,
+                        ) else {
+                            let _ = write_http_response(
+                                &mut stream,
+                                "503 Service Unavailable",
+                                "text/plain; charset=utf-8",
+                                b"too many concurrent exporter connections\n",
+                                false,
+                            );
+                            continue;
+                        };
                         let snap_ref = Arc::clone(&accept_shared);
-                        thread::spawn(move || handle_http_connection(stream, &snap_ref));
+                        thread::spawn(move || {
+                            let _permit = permit;
+                            handle_http_connection(stream, &snap_ref);
+                        });
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(50));
@@ -562,5 +610,19 @@ mod tests {
             let owned: Vec<String> = bad.iter().map(|s| (*s).to_owned()).collect();
             assert_eq!(cli::run(&owned), 2, "expected exit 2 for {bad:?}");
         }
+    }
+
+    #[test]
+    fn connection_permit_caps_concurrency_and_decrements_on_drop() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let p1 = ConnectionPermit::try_acquire(&active, 2).expect("first permit");
+        let p2 = ConnectionPermit::try_acquire(&active, 2).expect("second permit");
+        assert_eq!(active.load(Ordering::Acquire), 2);
+        assert!(ConnectionPermit::try_acquire(&active, 2).is_none());
+        drop(p1);
+        assert_eq!(active.load(Ordering::Acquire), 1);
+        let p3 = ConnectionPermit::try_acquire(&active, 2).expect("re-acquired after drop");
+        drop((p2, p3));
+        assert_eq!(active.load(Ordering::Acquire), 0);
     }
 }
