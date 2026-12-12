@@ -435,6 +435,10 @@ fn resolve_smartctl_trusted() -> Result<PathBuf, String> {
     Err("smartctl sistem dizinlerinde bulunamadı (smartmontools kurulu mu?).".into())
 }
 
+fn smartctl_exit_status(code: Option<i32>) -> u32 {
+    code.filter(|&c| c >= 0).map_or(255, |c| c as u32)
+}
+
 fn run_smartctl_json(args: &[String]) -> Result<Value, String> {
     let exe = resolve_smartctl_trusted()?;
     let mut cmd_args = vec!["-j".to_string()];
@@ -457,7 +461,7 @@ fn run_smartctl_json(args: &[String]) -> Result<Value, String> {
     if !val["smartctl"].is_object() {
         val["smartctl"] = json!({});
     }
-    val["smartctl"]["exit_status"] = json!(output.status.code().unwrap_or(-1) as u32);
+    val["smartctl"]["exit_status"] = json!(smartctl_exit_status(output.status.code()));
     Ok(val)
 }
 
@@ -1021,5 +1025,13 @@ mod tests {
     fn read_raw_device_chunk_rejects_overflowing_offset_before_opening() {
         let err = read_raw_device_chunk("/dev/sda", u64::MAX, 512, false, false).unwrap_err();
         assert!(err.contains("exceeds off_t range"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn smartctl_exit_status_maps_signal_and_negative_codes_to_255() {
+        assert_eq!(smartctl_exit_status(Some(0)), 0);
+        assert_eq!(smartctl_exit_status(Some(4)), 4);
+        assert_eq!(smartctl_exit_status(Some(-1)), 255);
+        assert_eq!(smartctl_exit_status(None), 255);
     }
 }
