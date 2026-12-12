@@ -12,7 +12,7 @@ pub use metrics::{escape_label_value, render_prometheus_metrics};
 #[cfg(test)]
 use serde_json::{json, Value};
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -69,36 +69,61 @@ pub fn parse_exporter_config(args: &[String]) -> Result<ExporterConfig, String> 
     })
 }
 
+const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
+
 fn handle_http_connection(mut stream: TcpStream, snapshot: &Arc<RwLock<ExporterSnapshot>>) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-    let mut reader = BufReader::new(&stream);
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
-        return;
-    }
-
-    // Drain incoming headers bounded to avoid unread resets while capping total bytes.
-    let mut total_hdr_bytes = request_line.len();
-    loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                total_hdr_bytes = total_hdr_bytes.saturating_add(n);
-                if line == "\r\n" || line == "\n" || total_hdr_bytes > 16 * 1024 {
-                    break;
+    let mut header_too_large = false;
+    {
+        let mut reader = BufReader::new((&stream).take((MAX_HTTP_HEADER_BYTES + 1) as u64));
+        let Ok(first_n) = reader.read_line(&mut request_line) else {
+            return;
+        };
+        if first_n == 0 {
+            return;
+        }
+        let mut total_hdr_bytes = first_n;
+        if total_hdr_bytes > MAX_HTTP_HEADER_BYTES {
+            header_too_large = true;
+        } else {
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        total_hdr_bytes = total_hdr_bytes.saturating_add(n);
+                        if total_hdr_bytes > MAX_HTTP_HEADER_BYTES {
+                            header_too_large = true;
+                            break;
+                        }
+                        if line == "\r\n" || line == "\n" {
+                            break;
+                        }
+                    }
                 }
             }
         }
     }
 
+    if header_too_large {
+        let _ = write_http_response(
+            &mut stream,
+            "431 Request Header Fields Too Large",
+            "text/plain; charset=utf-8",
+            b"request header fields too large\n",
+            false,
+        );
+        return;
+    }
+
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_target = parts.next().unwrap_or("");
-    let path = raw_target.split('?').next().unwrap_or("/");
+    let path = raw_target.split(['?', '#']).next().unwrap_or("/");
 
     if method.is_empty() || raw_target.is_empty() {
         let _ = write_http_response(
@@ -484,6 +509,27 @@ mod tests {
 
         let (nf_head, _) = http_get(addr, "/unknown");
         assert!(nf_head.starts_with("HTTP/1.1 404 Not Found"));
+
+        let (frag_head, _) = http_get(addr, "/metrics#frag");
+        assert!(frag_head.starts_with("HTTP/1.1 200 OK"));
+
+        let mut oversized = TcpStream::connect(addr).unwrap();
+        oversized
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let huge = format!(
+            "GET /{} HTTP/1.1\r\nHost: {addr}\r\n\r\n",
+            "a".repeat(20_000)
+        );
+        let _ = oversized.write_all(huge.as_bytes());
+        let _ = oversized.flush();
+        let mut raw_resp = Vec::new();
+        let _ = oversized.read_to_end(&mut raw_resp);
+        let resp_text = String::from_utf8_lossy(&raw_resp);
+        assert!(
+            resp_text.starts_with("HTTP/1.1 431 Request Header Fields Too Large"),
+            "unexpected response: {resp_text:?}"
+        );
 
         server.shutdown();
         core.shutdown();
