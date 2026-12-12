@@ -19,9 +19,9 @@ import { performanceView } from "../src/views/performance.ts";
 import { activeRecoveryTab, recoveryScanDetails } from "../src/views/recovery.ts";
 import { header, navigation } from "../src/views/shell.ts";
 import { smartView } from "../src/views/smart.ts";
-import { mergedTierMoves, smartTierResultBanner } from "../src/views/tiering.ts";
+import { devWorkspaceCard, mergedTierMoves, smartTierResultBanner } from "../src/views/tiering.ts";
 import { quickOpenCard, toolsView } from "../src/views/tools.ts";
-import type { AppState, Disk, Event, History, Job, TierMoveRecord } from "../src/types.ts";
+import type { AppState, DevWorkspaceAnalysis, Disk, Event, History, Job, TierMoveRecord } from "../src/types.ts";
 
 function sampleDisk(): Disk {
   return {
@@ -203,6 +203,54 @@ test("tiering and recovery view helpers merge moves and pick active tabs", () =>
   const details = recoveryScanDetails(appsOnlyJob, "en");
   assert.ok(details.includes("Scan information"));
   assert.ok(details.includes("42"));
+
+  const devHtml = devWorkspaceCard({
+    d: sampleDisk(),
+    selectedLetter: "C",
+    sysLive: true,
+    diskVolOk: true,
+    state: sampleState(),
+    devAnalysis: {
+      disk_id: "nvme-1",
+      letter: "C",
+      replay: false,
+      summary_tr: "",
+      summary_en: "",
+      total_artifact_bytes: 0,
+      stale_artifact_bytes: 0,
+      total_cache_bytes: 1024,
+      total_vhdx_bytes: 0,
+      projects: [],
+      global_caches: [
+        {
+          id: "cache-1",
+          name: "Cargo Cache",
+          kind: "pkg_cache",
+          path: "C:\\Users\\a\\.cargo",
+          size_bytes: 1024,
+          file_count: 3,
+          is_junction: false,
+          can_offload: true,
+          can_clean: false,
+        },
+      ],
+      vhdx_files: [],
+      offload_target: {
+        disk_id: "hdd-1",
+        model: "Archive",
+        letter: "/mnt/<evil>",
+        free_bytes: 100_000_000_000,
+      },
+    } as unknown as DevWorkspaceAnalysis,
+    devScanning: false,
+    devCleaning: false,
+    tierTransferring: false,
+    devCustomRoot: "",
+    devFilter: "all",
+    pending: false,
+  });
+  assert.ok(devHtml.includes("Offload Junction (/mnt/&lt;evil&gt;)"));
+  assert.ok(!devHtml.includes("Offload Junction (/mnt/<evil>)"));
   setLang("tr");
 });
 

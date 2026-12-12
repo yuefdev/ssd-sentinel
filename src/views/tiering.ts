@@ -454,7 +454,7 @@ export function devWorkspaceCard({
                              <div class="dev-cache-actions">
                                ${
                                  c.can_offload && target
-                                   ? `<button type="button" class="button compact primary" data-dev-offload-id="${e(c.id)}" ${!diskVolOk || busyNow ? "disabled" : ""}>${icon("arrow")}<span>${L(`Junction ile Taşı (${fmtVolume(target.letter)})`, `Offload Junction (${fmtVolume(target.letter)})`, lang)}</span></button>`
+                                   ? `<button type="button" class="button compact primary" data-dev-offload-id="${e(c.id)}" ${!diskVolOk || busyNow ? "disabled" : ""}>${icon("arrow")}<span>${L(`Junction ile Taşı (${e(fmtVolume(target.letter))})`, `Offload Junction (${e(fmtVolume(target.letter))})`, lang)}</span></button>`
                                    : ""
                                }
                                ${
