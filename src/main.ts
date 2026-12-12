@@ -2183,16 +2183,17 @@ root.addEventListener("click", (event) => {
             : action === "long_test"
               ? L("uzun SMART testi", "extended SMART self-test")
               : L("SMART testi durdurma", "abort SMART self-test");
+      const volLabel = fmtVolume(selectedLetter);
       confirm(
         L("Disk bakım işlemini onaylayın", "Confirm drive maintenance action"),
         L(
-          `${d.model}${action === "retrim" ? ` · ${selectedLetter}:` : ""} üzerinde ${actText} isteği gönderilecek. Disk yükü ve performansı etkilenebilir. Güncel yedeğinizi doğrulayın.`,
-          `Sends ${actText} to ${d.model}${action === "retrim" ? ` (${selectedLetter}:)` : ""}. Drive I/O may be affected while running. Verify backups first.`,
+          `${d.model}${action === "retrim" && volLabel ? ` · ${volLabel}` : ""} üzerinde ${actText} isteği gönderilecek. Disk yükü ve performansı etkilenebilir. Güncel yedeğinizi doğrulayın.`,
+          `Sends ${actText} to ${d.model}${action === "retrim" && volLabel ? ` (${volLabel})` : ""}. Drive I/O may be affected while running. Verify backups first.`,
         ),
         execute,
         {
           mode: "mutating",
-          target: `${d.model}${action === "retrim" ? ` (${selectedLetter}:)` : ""}`,
+          target: `${d.model}${action === "retrim" && volLabel ? ` (${volLabel})` : ""}`,
           apis:
             action === "retrim"
               ? "Optimize-Volume -ReTrim"
