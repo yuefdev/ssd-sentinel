@@ -686,8 +686,14 @@ pub(super) fn process_mp4(data: &[u8], build_output: bool) -> (Option<Vec<u8>>, 
 
         let out = if build_output {
             if !stream.is_annex_b {
-                // Keep everything up to `mdat.avail_end`, patch `mdat` size, append synthesized `moov`.
+                // Keep everything up to `mdat.avail_end`, neutralize any broken leading `moov`,
+                // patch `mdat` size, and append synthesized `moov`.
                 let mut repaired = data[..mdat.avail_end].to_vec();
+                for b in &boxes {
+                    if &b.fourcc == b"moov" && b.offset + 8 <= repaired.len() {
+                        repaired[b.offset + 4..b.offset + 8].copy_from_slice(b"free");
+                    }
+                }
                 let new_mdat_len = (repaired.len() - mdat.offset) as u64;
                 if mdat.truncated || mdat.size_was_zero || mdat.declared_size != new_mdat_len {
                     patch_mdat_size_header(&mut repaired, mdat, new_mdat_len);

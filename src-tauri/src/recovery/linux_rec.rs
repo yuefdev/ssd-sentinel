@@ -144,6 +144,14 @@ pub fn scan_xdg_trash_dir(
         let Some(item_key) = fname.strip_suffix(".trashinfo") else {
             continue;
         };
+        if item_key.is_empty()
+            || item_key == "."
+            || item_key == ".."
+            || item_key.contains('/')
+            || item_key.contains('\\')
+        {
+            continue;
+        }
         let data_path = files_dir.join(item_key);
         if !data_path.exists() || platform::reparse(&data_path) {
             continue;
@@ -264,7 +272,18 @@ struct LinuxRawReader {
 
 impl LinuxRawReader {
     fn open(device: String) -> Result<Self, String> {
-        let direct_file = OpenOptions::new().read(true).open(&device).ok();
+        if !linux_priv::is_valid_block_dev_path(&device) {
+            return Err(format!("Invalid block device path: {device}"));
+        }
+        let direct_file = OpenOptions::new()
+            .read(true)
+            .open(&device)
+            .ok()
+            .filter(|f| {
+                f.metadata()
+                    .map(|m| (m.mode() & libc::S_IFMT) == libc::S_IFBLK)
+                    .unwrap_or(false)
+            });
         if direct_file.is_none() && !linux_priv::is_elevated() {
             return Err(format!(
                 "{device} ham okuması için Yönetici (Polkit) izni veya disk grubu erişimi gereklidir."
@@ -304,11 +323,11 @@ impl LinuxRawReader {
             let mut filled = 0usize;
             while filled < dst.len() {
                 let rc = unsafe {
-                    libc::pread(
+                    libc::pread64(
                         fd,
                         dst[filled..].as_mut_ptr().cast::<libc::c_void>(),
                         dst.len() - filled,
-                        offset.saturating_add(filled as u64) as libc::off_t,
+                        offset.saturating_add(filled as u64) as libc::off64_t,
                     )
                 };
                 if rc < 0 {
@@ -388,7 +407,7 @@ impl LinuxRawReader {
 fn device_for_item(source_id: &str, item: &Value) -> Result<String, String> {
     if let Some(dev) = item["locator"]["dev_path"]
         .as_str()
-        .filter(|s| s.starts_with("/dev/") && !s.contains(".."))
+        .filter(|s| linux_priv::is_valid_block_dev_path(s))
     {
         return Ok(dev.to_owned());
     }
