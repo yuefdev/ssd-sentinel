@@ -280,6 +280,34 @@ fn parse_semver_parts(s: &str) -> (Vec<u64>, Option<&str>) {
     (nums, pre)
 }
 
+fn cmp_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    let parse_num = |s: &str| {
+        (!s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+            .then(|| s.parse::<u64>().ok())
+            .flatten()
+    };
+    let mut pa = a.split('.');
+    let mut pb = b.split('.');
+    loop {
+        match (pa.next(), pb.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(sa), Some(sb)) => {
+                let ord = match (parse_num(sa), parse_num(sb)) {
+                    (Some(na), Some(nb)) => na.cmp(&nb),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => sa.cmp(sb),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
 fn version_gt(a: &str, b: &str) -> bool {
     let (va, pre_a) = parse_semver_parts(a);
     let (vb, pre_b) = parse_semver_parts(b);
@@ -294,7 +322,7 @@ fn version_gt(a: &str, b: &str) -> bool {
     match (pre_a, pre_b) {
         (None, Some(_)) => true,
         (Some(_), None) | (None, None) => false,
-        (Some(pa), Some(pb)) => pa > pb,
+        (Some(pa), Some(pb)) => cmp_prerelease(pa, pb) == std::cmp::Ordering::Greater,
     }
 }
 
@@ -491,6 +519,10 @@ mod tests {
         assert!(version_gt("1.12.0", "1.12.0-rc.1"));
         assert!(!version_gt("1.12.0-rc.1", "1.12.0"));
         assert!(version_gt("1.12.0-rc.2", "1.12.0-rc.1"));
+        assert!(version_gt("1.12.0-rc.10", "1.12.0-rc.2"));
+        assert!(!version_gt("1.12.0-rc.2", "1.12.0-rc.10"));
+        assert!(version_gt("1.12.0-alpha.1", "1.12.0-alpha"));
+        assert!(version_gt("1.12.0-beta", "1.12.0-1"));
         assert!(!version_gt("v1.12.0+build5", "1.12.0"));
         assert!(!version_gt("1.12.0", "1.12.0"));
     }
