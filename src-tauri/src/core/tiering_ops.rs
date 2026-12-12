@@ -407,3 +407,18 @@ impl Core {
         Ok(res)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_matches_enforces_posix_case_sensitivity_and_windows_letter_case_insensitivity() {
+        assert!(Core::volume_matches("c", "C"));
+        assert!(Core::volume_matches("D", "d"));
+        assert!(!Core::volume_matches("D", "C"));
+
+        assert!(Core::volume_matches("/mnt/Data", "/mnt/Data"));
+        assert!(!Core::volume_matches("/mnt/data", "/mnt/Data"));
+    }
+}

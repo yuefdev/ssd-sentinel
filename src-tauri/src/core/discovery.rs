@@ -261,3 +261,60 @@ pub(super) fn append_missed_usb_targets(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_scan_devices_validates_paths_types_notes_and_deduplicates() {
+        let scan = json!({
+            "devices": [
+                { "name": "/dev/sda", "type": "sat" },
+                { "name": "/dev/sda", "type": "sat" },
+                { "name": "/dev/nvme0", "type": null },
+                { "name": "/dev/sdb", "open_error": "  Permission denied  " },
+                { "name": "relative/path", "type": "sat" },
+                { "name": "/dev/bad space", "type": "sat" },
+                { "name": "/dev/badctrl\n", "type": "sat" },
+                { "name": "/dev/sdc", "type": "-evil" },
+                { "name": "/dev/sdd", "type": "bad type" },
+                { "name": "/dev/sde", "type": "" }
+            ]
+        });
+        let (targets, notes) = parse_scan_devices(&scan);
+        assert_eq!(
+            targets,
+            vec![
+                ("/dev/sda".to_owned(), Some("sat".to_owned())),
+                ("/dev/nvme0".to_owned(), None),
+            ]
+        );
+        assert_eq!(notes, vec!["/dev/sdb: Permission denied".to_owned()]);
+    }
+
+    #[test]
+    fn format_probe_failures_groups_errors_and_deduplicates_notes() {
+        let device_errors = vec![
+            ("/dev/pd0".into(), "Access denied".into()),
+            ("/dev/pd1".into(), "Access denied".into()),
+            ("/dev/pd0".into(), "Access denied".into()),
+            ("/dev/pd2".into(), "Timeout".into()),
+        ];
+        let notes = vec![
+            "Access denied".into(),
+            "--scan exit code 2".into(),
+            "--scan exit code 2".into(),
+        ];
+        let out = format_probe_failures(&device_errors, &notes);
+        assert_eq!(
+            out,
+            vec![
+                "/dev/pd0, /dev/pd1: Access denied",
+                "/dev/pd2: Timeout",
+                "--scan exit code 2",
+            ]
+        );
+    }
+}

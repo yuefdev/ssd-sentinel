@@ -1,3 +1,11 @@
+//! Central application state, single-flight concurrency permit, write-guard
+//! enforcement, and orchestration across storage subsystems:
+//! - [`discovery`]: SMART scan parsing, alias deduplication, USB target hints.
+//! - [`preferences`]: UI language/mode preferences and SQLite query helpers.
+//! - [`recovery_ops`]: Recovery job lookup, previews, and external batch restore.
+//! - [`tiering_ops`]: Hot/cold volume analysis, file relocation, and rollback.
+//! - [`workspace_ops`]: Space map analysis and developer workspace cleanup.
+
 mod discovery;
 mod preferences;
 mod recovery_ops;
