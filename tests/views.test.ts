@@ -9,6 +9,7 @@ import {
   fmtVolume,
   optBtn,
   optRecordFor,
+  options,
   pill,
   writeDisabledReasonFor,
 } from "../src/views/helpers.ts";
@@ -125,6 +126,9 @@ test("view helpers format volumes, badges, option buttons, and write guards", ()
   assert.equal(active({ status: "completed" } as Job), false);
 
   assert.equal(pill("<XSS>", "ok"), '<span class="pill ok">&lt;XSS&gt;</span>');
+  const sel = options('id"x', "<b>lbl</b>", [["a", "A"]], "a");
+  assert.ok(sel.includes("<span>&lt;b&gt;lbl&lt;/b&gt;</span>"));
+  assert.ok(sel.includes('<select id="id&quot;x"'));
   const btn = optBtn("ntfs_trim", "system", "enable", 'Enable "TRIM"', false, "primary");
   assert.ok(btn.includes('data-opt-action="ntfs_trim"'));
   assert.ok(btn.includes("Enable &quot;TRIM&quot;"));

@@ -207,7 +207,7 @@ export function options(
   value: string | number,
   extraAttrs = "",
 ): string {
-  return `<label class="form-field"><span>${label}</span><select id="${id}" ${extraAttrs}>${entries.map(([k, v]) => `<option value="${e(k)}" ${String(k) === String(value) ? "selected" : ""}>${e(v)}</option>`).join("")}</select></label>`;
+  return `<label class="form-field"><span>${e(label)}</span><select id="${e(id)}" ${extraAttrs}>${entries.map(([k, v]) => `<option value="${e(k)}" ${String(k) === String(value) ? "selected" : ""}>${e(v)}</option>`).join("")}</select></label>`;
 }
 
 export function volumeSelectFor(
