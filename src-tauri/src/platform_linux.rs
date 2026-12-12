@@ -52,6 +52,15 @@ fn read_u64(path: &Path) -> Option<u64> {
     read_trimmed(path)?.parse::<u64>().ok()
 }
 
+fn timespec_to_ns(sec: i64, nsec: i64) -> u64 {
+    if sec < 0 || nsec < 0 {
+        return 0;
+    }
+    (sec as u64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(nsec as u64)
+}
+
 pub fn monotonic_ns() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
@@ -61,9 +70,8 @@ pub fn monotonic_ns() -> u64 {
     if rc != 0 {
         return 0;
     }
-    (ts.tv_sec as u64)
-        .saturating_mul(1_000_000_000)
-        .saturating_add(ts.tv_nsec as u64)
+    #[allow(clippy::useless_conversion)]
+    timespec_to_ns(i64::from(ts.tv_sec), i64::from(ts.tv_nsec))
 }
 
 pub fn statvfs_bytes(path: &Path) -> Option<(u64, u64)> {
@@ -1267,5 +1275,13 @@ mod tests {
         assert_eq!(snaps[0]["device"]["protocol"], "NVMe");
         assert_eq!(snaps[0]["smartctl"]["exit_status"], 2);
         assert_eq!(snaps[1]["device"]["protocol"], "USB");
+    }
+
+    #[test]
+    fn timespec_to_ns_guards_negative_values_and_saturates_overflow() {
+        assert_eq!(timespec_to_ns(-1, 500), 0);
+        assert_eq!(timespec_to_ns(1, -1), 0);
+        assert_eq!(timespec_to_ns(2, 345), 2_000_000_345);
+        assert_eq!(timespec_to_ns(i64::MAX, i64::MAX), u64::MAX);
     }
 }
