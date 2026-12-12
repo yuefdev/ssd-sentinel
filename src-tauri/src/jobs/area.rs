@@ -284,6 +284,9 @@ pub(super) fn increment(job: &mut Value, key: &str, amount: u64) {
 }
 
 pub fn classify(latency: f64) -> &'static str {
+    if !latency.is_finite() || latency < 0.0 {
+        return "warning";
+    }
     if latency < 5.0 {
         "fast"
     } else if latency < 25.0 {
@@ -300,14 +303,43 @@ pub(crate) fn add_block(core: &Core, block: Value, read: u64, written: u64) {
     increment(&mut job, "read_bytes", read);
     increment(&mut job, "write_bytes", written);
     increment(&mut job, "completed", 1);
-    job["progress"] = json!(
-        job["completed"].as_u64().unwrap_or(0) * 100 / job["total"].as_u64().unwrap_or(200).max(1)
-    );
-    job["blocks"].as_array_mut().unwrap().push(block);
-    let blocks = job["blocks"].as_array().unwrap();
+    let total = job["total"].as_u64().unwrap_or(200).max(1);
+    let progress = (job["completed"].as_u64().unwrap_or(0).saturating_mul(100) / total).min(100);
+    job["progress"] = json!(progress);
+    if !job["blocks"].is_array() {
+        job["blocks"] = json!([]);
+    }
+    if let Some(arr) = job["blocks"].as_array_mut() {
+        arr.push(block);
+    }
+    let blocks = job["blocks"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let latencies: Vec<_> = blocks
         .iter()
         .filter_map(|b| b["latency_ms"].as_f64())
+        .filter(|v| v.is_finite())
         .collect();
     job["summary"] = json!({"tested_blocks":blocks.len(),"bad_blocks":blocks.iter().filter(|b| b["status"] == "bad").count(),"warning_blocks":blocks.iter().filter(|b| b["status"] == "warning").count(),"avg_latency_ms":if latencies.is_empty(){None}else{Some(latencies.iter().sum::<f64>()/latencies.len() as f64)},"max_latency_ms":latencies.iter().cloned().reduce(f64::max)});
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_handles_boundaries_negative_and_non_finite_latencies() {
+        assert_eq!(classify(1.2), "fast");
+        assert_eq!(classify(10.0), "normal");
+        assert_eq!(classify(100.0), "slow");
+        assert_eq!(classify(100.1), "warning");
+        assert_eq!(classify(-1.0), "warning");
+        assert_eq!(classify(f64::NAN), "warning");
+        assert_eq!(classify(f64::INFINITY), "warning");
+    }
+
+    #[test]
+    fn increment_saturates_at_u64_max() {
+        let mut job = json!({ "read_bytes": u64::MAX - 5 });
+        increment(&mut job, "read_bytes", 10);
+        assert_eq!(job["read_bytes"].as_u64(), Some(u64::MAX));
+    }
 }
