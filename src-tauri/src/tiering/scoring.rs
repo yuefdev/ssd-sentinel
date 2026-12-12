@@ -38,8 +38,11 @@ fn classify_category(path: &Path, is_dir: bool) -> &'static str {
             "blizzard",
         ]
         .iter()
-        .any(|k| name_lower.contains(k) || full_lower.contains(&format!("\\{k}\\")))
-        {
+        .any(|k| {
+            name_lower.contains(k)
+                || full_lower.contains(&format!("\\{k}\\"))
+                || full_lower.contains(&format!("/{k}/"))
+        }) {
             return "game";
         }
         if [
@@ -377,6 +380,16 @@ mod tests {
         assert!(hot_game.hot_score >= 90);
         assert_eq!(hot_game.recommended_direction, "to_ssd");
         assert_eq!(hot_game.category, "game");
+
+        let linux_game = score_tier_candidate(
+            Path::new("/home/alice/Games/Cyberpunk2077"),
+            true,
+            20 * GIB,
+            2,
+            false,
+        )
+        .expect("linux game subdir should score");
+        assert_eq!(linux_game.category, "game");
     }
 
     #[test]
