@@ -41,6 +41,12 @@ test("missing numbers stay unknown while known zero remains visible", () => {
   assert.equal(format(null), "—");
   assert.equal(format(0), "0");
   assert.equal(bytes(null), "—");
+  assert.equal(bytes(""), "—");
+  assert.equal(bytes("   "), "—");
+  assert.equal(bytes(true), "—");
+  assert.equal(bytes(false), "—");
+  assert.equal(bytes(0), "0 B");
+  assert.equal(bytes("0"), "0 B");
   assert.equal(bytes(1_000_000_000_000), "1 TB");
 });
 test("raw sorting preserves precision and escapes device text", () => {

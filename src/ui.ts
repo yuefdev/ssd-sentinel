@@ -11,7 +11,14 @@ export function format(n: unknown, digits = 0, lang: Lang = "tr"): string {
     : "—";
 }
 export function bytes(n: unknown, lang: Lang = "tr"): string {
-  if (n === null || n === undefined) return "—";
+  if (
+    n === null ||
+    n === undefined ||
+    typeof n === "boolean" ||
+    (typeof n === "string" && n.trim() === "")
+  ) {
+    return "—";
+  }
   const value = Number(n);
   if (!Number.isFinite(value) || value < 0) return "—";
   const i = Math.min(4, Math.floor(Math.log10(Math.max(1, value)) / 3));
