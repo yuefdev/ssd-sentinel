@@ -379,6 +379,21 @@ test("navigation and header render props cleanly without DOM globals", () => {
   assert.ok(navLight.includes("Dark theme"));
   assert.ok(!navLight.includes("nav-count"));
 
+  const xssDisk = sampleDisk();
+  xssDisk.id = 'd"><script>x</script>';
+  xssDisk.health.status = 'ok"><script>y</script>';
+  const navXss = navigation({
+    state: sampleState({ disks: [xssDisk] }),
+    page: "overview",
+    selected: xssDisk.id,
+    events: [],
+    brandLogoUrl: "/sentinel.svg",
+    isDark: false,
+  });
+  assert.ok(navXss.includes('data-disk="d&quot;&gt;&lt;script&gt;x&lt;/script&gt;"'));
+  assert.ok(navXss.includes('class="dot ok&quot;&gt;&lt;script&gt;y&lt;/script&gt;"'));
+  assert.ok(!navXss.includes("<script>x</script>"));
+
   const hdrLocked = header({
     state: lockedState,
     disk: d,
