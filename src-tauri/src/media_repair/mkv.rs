@@ -76,8 +76,11 @@ fn parse_mkv_video_dims(tracks_payload: &[u8]) -> (Option<u32>, Option<u32>) {
         if let Some((id, id_len)) = read_ebml_id(tracks_payload, pos) {
             if let Some((Some(sz), sz_len)) = read_ebml_size(tracks_payload, pos + id_len) {
                 let body_start = pos + id_len + sz_len;
-                let body_end = body_start.saturating_add(sz as usize);
-                if body_end <= tracks_payload.len() {
+                if let Some(body_end) = usize::try_from(sz)
+                    .ok()
+                    .and_then(|n| body_start.checked_add(n))
+                    .filter(|&end| end <= tracks_payload.len())
+                {
                     if id == 0xAE || id == 0xE0 {
                         let (sw, sh) = parse_mkv_video_dims(&tracks_payload[body_start..body_end]);
                         if w.is_none() {
@@ -131,8 +134,23 @@ pub(super) fn process_mkv(data: &[u8], build_output: bool) -> (Option<Vec<u8>>, 
             ),
         );
     };
-    let seg_search_start = 4 + ebml_vint_w + ebml_sz as usize;
-    if seg_search_start + 8 > data.len() {
+    let Some(seg_search_start) = usize::try_from(ebml_sz)
+        .ok()
+        .and_then(|sz| (4 + ebml_vint_w).checked_add(sz))
+    else {
+        return (
+            None,
+            MediaRepairReport::unrecoverable(
+                None,
+                None,
+                "MKV/WebM EBML boyutu geçersiz; oynatılamaz.",
+            ),
+        );
+    };
+    if seg_search_start
+        .checked_add(8)
+        .is_none_or(|n| n > data.len())
+    {
         return (
             None,
             MediaRepairReport::unrecoverable(
@@ -321,5 +339,16 @@ mod tests {
         );
         assert_eq!(read_ebml_size(&[0xFF], 0), Some((None, 1)));
         assert_eq!(read_ebml_size(&[0x85], 0), Some((Some(5), 1)));
+    }
+
+    #[test]
+    fn process_mkv_rejects_overflowing_ebml_header_size_cleanly() {
+        let mut data = vec![0x1A, 0x45, 0xDF, 0xA3];
+        // 8-byte VINT representing (2^56 - 2), overflowing checked additions cleanly
+        data.extend_from_slice(&[0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE]);
+        data.resize(64, 0x00);
+        let (out, rep) = process_mkv(&data, true);
+        assert!(out.is_none());
+        assert_eq!(rep.status, "unrecoverable");
     }
 }
