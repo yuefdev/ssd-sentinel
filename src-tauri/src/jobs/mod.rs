@@ -710,8 +710,7 @@ fn benchmark(
     area: &mut Option<OwnedArea>,
 ) -> Result<(), String> {
     let options = &request.options;
-    *area = Some(OwnedArea::create(root)?);
-    let owned = area.as_mut().unwrap();
+    let owned = area.insert(OwnedArea::create(root)?);
     let mut file = owned.open()?;
     let mut buffer = vec![0u8; 1024 * 1024];
     if options["data"] != "zero" {
@@ -731,7 +730,11 @@ fn benchmark(
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
     let profiles = profiles();
-    let rows: Vec<_> = profiles[options["profile"].as_str().unwrap_or("")]
+    let profile_key = options["profile"].as_str().unwrap_or("");
+    let profile_rows = profiles
+        .get(profile_key)
+        .ok_or_else(|| "Invalid benchmark profile.".to_owned())?;
+    let rows: Vec<_> = profile_rows
         .iter()
         .filter(|r| options["row"] == "all" || options["row"] == r.id)
         .collect();
@@ -741,7 +744,10 @@ fn benchmark(
         vec![options["mode"].as_str().unwrap_or("read")]
     };
     let repeats = options["repeats"].as_u64().unwrap_or(1);
-    let total = rows.len() as u64 * directions.len() as u64 * (repeats + 1);
+    let total = (rows.len() as u64)
+        .saturating_mul(directions.len() as u64)
+        .saturating_mul(repeats.saturating_add(1))
+        .max(1);
     lock(&core.job)["total"] = json!(total);
     for direction in directions {
         for row in &rows {
@@ -798,10 +804,14 @@ fn benchmark(
                         .ok_or("Ölçülen byte sayısı sınırı aşıyor.")?,
                 );
                 increment(&mut job, "completed", 1);
-                job["progress"] = json!(job["completed"].as_u64().unwrap_or(0) * 100 / total);
+                job["progress"] =
+                    json!(
+                        (job["completed"].as_u64().unwrap_or(0).saturating_mul(100) / total)
+                            .min(100)
+                    );
                 if repeat > 0 {
                     samples.push(measured);
-                    let best = samples
+                    if let Some(best) = samples
                         .iter()
                         .max_by(|a, b| {
                             a["mb_s"]
@@ -809,12 +819,23 @@ fn benchmark(
                                 .unwrap_or(0.0)
                                 .total_cmp(&b["mb_s"].as_f64().unwrap_or(0.0))
                         })
-                        .unwrap();
-                    let results = job["results"].as_array_mut().unwrap();
-                    results.retain(|r| !(r["row"]["id"] == row.id && r["direction"] == direction));
-                    results.push(
-                        json!({"row":row,"direction":direction,"samples":samples,"best":best}),
-                    );
+                        .cloned()
+                    {
+                        if !job["results"].is_array() {
+                            job["results"] = json!([]);
+                        }
+                        if let Some(results) = job["results"].as_array_mut() {
+                            results.retain(|r| {
+                                !(r["row"]["id"] == row.id && r["direction"] == direction)
+                            });
+                            results.push(json!({
+                                "row": row,
+                                "direction": direction,
+                                "samples": samples,
+                                "best": best
+                            }));
+                        }
+                    }
                 }
             }
             for _ in 0..options["interval"].as_u64().unwrap_or(0) * 10 {
@@ -924,8 +945,7 @@ fn surface(
         }
     }
     if mode == "data_refresh" {
-        *area = Some(OwnedArea::create(root)?);
-        let owned = area.as_mut().unwrap();
+        let owned = area.insert(OwnedArea::create(root)?);
         let mut file = owned.open()?;
         let bytes = budget / BLOCKS as u64;
         let mut buffer = vec![0u8; bytes as usize];
@@ -1013,10 +1033,15 @@ fn surface(
             &format!("File sample {}/{} · {rel}", index + 1, samples.len()),
         );
         if let Err(error) = result {
-            lock(&core.job)["damaged_files"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"path":rel,"block":index,"error":error}));
+            {
+                let mut job = lock(&core.job);
+                if !job["damaged_files"].is_array() {
+                    job["damaged_files"] = json!([]);
+                }
+                if let Some(damaged) = job["damaged_files"].as_array_mut() {
+                    damaged.push(json!({"path":rel,"block":index,"error":error}));
+                }
+            }
             add_block(
                 core,
                 json!({"index":index,"status":"bad","latency_ms":null,"mb_s":null,"offset_bytes":sample.offset,"bytes":0,"file":rel,"error":error}),
