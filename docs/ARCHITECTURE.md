@@ -19,7 +19,7 @@ flowchart TB
         CLIDispatch["Headless CLI Dispatcher (cli/) + EphemeralWriteUnlock"]
     end
 
-    subgraph Core["Rust Safety & Execution Core (src-tauri/src/core.rs)"]
+    subgraph Core["Rust Safety & Execution Core (src-tauri/src/core/)"]
         Guard["Default Read-Only Guard (read_only_guard: AtomicBool)"]
         Token["Deterministic IPC Token & Serde deny_unknown_fields"]
         Permit["Single-Flight Concurrency Permit (Mutex + Condvar)"]
@@ -56,7 +56,7 @@ flowchart TB
 
 1. **WebView2 UI (`src/`)** runs under a strict Content Security Policy defined in [`tauri.conf.json`](../src-tauri/tauri.conf.json):
    `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'`.
-2. **IPC Boundary (`desktop.rs` / `core.rs`)** deserializes structured requests (`JobRequest`, `OptimizeRequest`) with `#[serde(deny_unknown_fields)]`, validates option allowlists, checks deterministic confirmation tokens, enforces `read_only_guard` on all mutating paths, and binds operations to a unique physical drive identity verified against live Windows volume geometry.
+2. **IPC Boundary (`desktop.rs` / `core/`)** deserializes structured requests (`JobRequest`, `OptimizeRequest`) with `#[serde(deny_unknown_fields)]`, validates option allowlists, checks deterministic confirmation tokens, enforces `read_only_guard` on all mutating paths, and binds operations to a unique physical drive identity verified against live Windows volume geometry.
 3. **Host Storage Stack** is only accessed from Rust using fixed-argument `Command::arg` invocations (`smartctl.exe`, `System32\chkdsk.exe`, `defrag.exe`, `fsutil.exe`, `powercfg.exe`) or direct Win32 FFI calls (`windows-sys`). Shell string interpolation (`cmd.exe /c`) is never used.
 
 ---
@@ -65,7 +65,7 @@ flowchart TB
 
 | Module | Role | Disk Access | Network Access | Requires Write Guard Unlocked |
 |---|---|---|---|---|
-| [`core.rs`](../src-tauri/src/core.rs) | App state, `Permit` lock, `read_only_guard`, confirmation verification | Config/SQLite only | None | Enforces guard |
+| [`core/`](../src-tauri/src/core/mod.rs) | App state, `Permit` lock, `read_only_guard`, confirmation verification, SMART discovery (`discovery`), prefs (`preferences`), recovery (`recovery_ops`), tiering (`tiering_ops`), space/dev ops (`workspace_ops`) | Config/SQLite only | None | Enforces guard |
 | [`desktop.rs`](../src-tauri/src/desktop.rs) | Tauri 2 IPC commands, tray, native dialogs, explicit GitHub updater | Temp update dir only | User-clicked HTTPS (`WinHttp`) | N/A |
 | [`model/`](../src-tauri/src/model/mod.rs) | SMART JSON normalization (`types`, `fields`), health scoring (`health`), 7-day forecast (`forecast`) | None (pure data) | None | No |
 | [`platform/`](../src-tauri/src/platform/mod.rs) | `smartctl` spawn, SetupAPI/CfgMgr PCIe queries (`win32`), NVMe binary builders (`nvme_win`), 3-tier identity mapping (`mapping`) | Read-only queries (`ReTrim` gated) | None | Only `ReTrim` |
@@ -113,7 +113,7 @@ See [`docs/LINUX.md`](LINUX.md) and [`docs/CLI.md`](CLI.md) for Linux desktop co
 | `IOCTL_DISK_GET_CACHE_INFORMATION` / `IOCTL_DISK_SET_CACHE_INFORMATION` | `optimize/` | Reads and updates storage controller write-caching policy (`PhysicalDriveN`) |
 | `SetupDiGetClassDevsW`, `CM_Get_Parent`, `CM_Get_DevNode_PropertyW` | `platform/` | Queries PCIe link width & speed properties (`DEVPKEY_PciDevice_*`) read-only |
 | `WinHttp*` (`WinHttpOpen`, `WinHttpConnect`, etc.) | `desktop.rs` | HTTPS release checks at startup when enabled or on demand, plus user-confirmed, SHA-256-verified downloads from allowed GitHub hosts |
-| `smartctl.exe` (`--scan-open`, `-i -H -A`, `-a`, `-t`, `-X`, `-s apm`) | `core.rs`, `platform/`, `optimize/` | SMART JSON telemetry, log reading, firmware self-test triggers, HDD APM level |
+| `smartctl.exe` (`--scan-open`, `-i -H -A`, `-a`, `-t`, `-X`, `-s apm`) | `core/`, `platform/`, `optimize/` | SMART JSON telemetry, log reading, firmware self-test triggers, HDD APM level |
 | `RegSetKeyValueW` (`LongPathsEnabled`) | `optimize/` | Enables/disables Win32 >260-character path support with SQLite rollback |
 | `chkdsk.exe /scan`, `defrag.exe /A /O /X /L`, `fsutil.exe`, `powercfg.exe` | `jobs/`, `surface_heal/`, `tiering/`, `optimize/` | Invoked strictly via `System32` absolute path + `Command::arg` vectors |
 | `wsl.exe --shutdown` + `diskpart.exe /s` (`compact vdisk`) | `optimize/`, `dev_workspace/` | Shuts down WSL and compacts validated WSL2 / Docker `ext4.vhdx` / `docker_data.vhdx` virtual disks read-only |
