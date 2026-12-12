@@ -21,13 +21,11 @@ use std::{
 
 static REPLAY_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) struct ReplayDirGuard(Option<PathBuf>);
+pub(crate) struct ReplayDirGuard(Option<tempfile::TempDir>);
 
 impl Drop for ReplayDirGuard {
     fn drop(&mut self) {
-        if let Some(dir) = self.0.take() {
-            let _ = fs::remove_dir_all(dir);
-        }
+        let _ = self.0.take();
     }
 }
 
@@ -84,10 +82,25 @@ pub(crate) fn build_core(
     explicit_smartctl: Option<PathBuf>,
     portable_flag: bool,
 ) -> Result<(std::sync::Arc<Core>, ReplayDirGuard), String> {
-    let (data_dir, should_cleanup, is_portable) =
-        resolve_cli_data_dir(snapshot_dir.as_ref(), explicit_data_dir, portable_flag);
-    let cleanup = ReplayDirGuard(should_cleanup.then(|| data_dir.clone()));
-    fs::create_dir_all(&data_dir).map_err(|e| format!("data_dir: {e}"))?;
+    if explicit_smartctl.is_some() && platform::is_admin() {
+        return Err(
+            "Custom --smartctl path is disabled when running with elevated privileges.".into(),
+        );
+    }
+    let (data_dir, cleanup, is_portable) = if snapshot_dir.is_some() && explicit_data_dir.is_none()
+    {
+        let tmp = tempfile::Builder::new()
+            .prefix("ssd-sentinel-cli-replay-")
+            .tempdir()
+            .map_err(|e| format!("data_dir: {e}"))?;
+        let p = tmp.path().to_path_buf();
+        (p, ReplayDirGuard(Some(tmp)), false)
+    } else {
+        let (dir, _, is_p) =
+            resolve_cli_data_dir(snapshot_dir.as_ref(), explicit_data_dir, portable_flag);
+        fs::create_dir_all(&dir).map_err(|e| format!("data_dir: {e}"))?;
+        (dir, ReplayDirGuard(None), is_p)
+    };
     let core = Core::new(Config {
         smartctl: paths::resolve_smartctl(explicit_smartctl, None, None),
         data_dir,

@@ -12,8 +12,14 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     #[cfg(target_os = "linux")]
-    if args.first().map(String::as_str) == Some("--privileged-helper") {
-        std::process::exit(ssd_sentinel_core::linux_priv::run_helper_stdio());
+    {
+        if args.first().map(String::as_str) == Some("--privileged-helper") {
+            std::process::exit(ssd_sentinel_core::linux_priv::run_helper_stdio());
+        }
+        if std::env::var_os("PKEXEC_UID").is_some() {
+            eprintln!("Refusing non-helper invocation under pkexec.");
+            std::process::exit(1);
+        }
     }
 
     if matches!(args.first().map(String::as_str), Some("--version" | "-V")) {
