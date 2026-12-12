@@ -571,6 +571,8 @@ pub fn read_raw_device_chunk(
     if !is_valid_block_dev_path(device) {
         return Err("Geçersiz blok aygıt yolu.".into());
     }
+    let raw_offset = libc::off_t::try_from(offset)
+        .map_err(|_| format!("Invalid LBA offset {offset}: exceeds off_t range"))?;
     let clamped_len = len.clamp(512, 8 * 1024 * 1024);
     let aligned_len = clamped_len.div_ceil(4096) * 4096;
 
@@ -616,7 +618,7 @@ pub fn read_raw_device_chunk(
                 file.as_raw_fd(),
                 buf.as_mut_ptr().cast::<libc::c_void>(),
                 read_req,
-                offset as libc::off_t,
+                raw_offset,
             )
         };
         if rc >= 0 {
@@ -1013,5 +1015,11 @@ mod tests {
         std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(is_executable_file(&exec));
         assert!(!is_executable_file(dir.path()));
+    }
+
+    #[test]
+    fn read_raw_device_chunk_rejects_overflowing_offset_before_opening() {
+        let err = read_raw_device_chunk("/dev/sda", u64::MAX, 512, false, false).unwrap_err();
+        assert!(err.contains("exceeds off_t range"), "unexpected err: {err}");
     }
 }
