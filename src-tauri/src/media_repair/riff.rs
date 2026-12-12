@@ -91,8 +91,7 @@ pub(super) fn process_webp(
 
     let declared_riff_total = (read_u32_le(data, 4).unwrap_or(0) as usize).saturating_add(8);
     let first_payload = &data[20..];
-    let dims = parse_webp_dimensions(first_cc, first_payload);
-    if dims.is_none() {
+    let Some((width, height)) = parse_webp_dimensions(first_cc, first_payload) else {
         return (
             None,
             MediaRepairReport::unrecoverable(
@@ -101,8 +100,7 @@ pub(super) fn process_webp(
                 "WebP görüntü başlığı (VP8/VP8L/VP8X) bozuk; açılamaz.",
             ),
         );
-    }
-    let (width, height) = dims.unwrap();
+    };
 
     // Walk sub-chunks to see whether RIFF/chunk lengths fit inside available bytes.
     let mut pos = 12usize;
@@ -202,7 +200,7 @@ fn parse_avi_avih_dims(hdrl_data: &[u8]) -> (Option<u32>, Option<u32>) {
             }
         }
         let step = 8usize.saturating_add(sz).saturating_add(sz & 1);
-        if step < 8 || pos + step > hdrl_data.len() {
+        if step < 8 || pos.checked_add(step).is_none_or(|n| n > hdrl_data.len()) {
             break;
         }
         pos += step;
@@ -467,5 +465,20 @@ mod tests {
         assert_eq!(find_riff_size(buf), Some(24));
         let truncated = b"RIFF\xFF\x00\x00\x00WAVE1234";
         assert_eq!(find_riff_size(truncated), Some(truncated.len()));
+    }
+
+    #[test]
+    fn process_webp_and_avi_handle_corrupt_headers_and_overflow_chunk_size() {
+        let mut corrupt_webp = b"RIFF\x20\x00\x00\x00WEBPVP8 \x08\x00\x00\x00".to_vec();
+        corrupt_webp.resize(32, 0x00);
+        let (out, rep) = process_webp(&corrupt_webp, true);
+        assert!(out.is_none());
+        assert_eq!(rep.status, "unrecoverable");
+
+        let mut avi_hdrl = Vec::new();
+        avi_hdrl.extend_from_slice(b"avih");
+        avi_hdrl.extend_from_slice(&u32::MAX.to_le_bytes());
+        avi_hdrl.extend_from_slice(&[0u8; 40]);
+        assert_eq!(parse_avi_avih_dims(&avi_hdrl), (None, None));
     }
 }
