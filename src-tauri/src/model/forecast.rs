@@ -32,6 +32,23 @@ pub(super) fn parse_counter_delta(
     Some(diff.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64)
 }
 
+fn insufficient_forecast(sample_count: usize, span_hours: f64, base_risk: &str) -> Value {
+    json!({
+        "ready": false,
+        "sample_count": sample_count,
+        "span_hours": span_hours,
+        "daily_written_gb": Value::Null,
+        "estimated_remaining_years": Value::Null,
+        "pending_delta_7d": Value::Null,
+        "reallocated_delta_7d": Value::Null,
+        "uncorrectable_delta_7d": Value::Null,
+        "temp_avg_7d": Value::Null,
+        "risk_level": base_risk,
+        "summary_tr": "Öngörü için en az 1 saat aralıklı 2 ölçüm geçmişi gerekiyor.",
+        "advice_tr": "Gerçek SMART ölçümleri geçmişte biriktikçe günlük yazma hızı, tahmini kalan SSD ömrü ve 7 günlük hata eğilimi burada hesaplanır."
+    })
+}
+
 /// Pure, deterministic predictive health and SSD lifespan forecast derived solely from real
 /// SQLite SMART history. Requires at least 2 distinct timestamps at least 1 hour apart; never
 /// fabricates projections from insufficient samples.
@@ -69,23 +86,13 @@ pub fn compute_health_forecast(disk: &Disk, history: &[Value]) -> Value {
         };
 
     if distinct_ts.len() < 2 || span_secs < 3600 {
-        return json!({
-            "ready": false,
-            "sample_count": sample_count,
-            "span_hours": span_hours,
-            "daily_written_gb": Value::Null,
-            "estimated_remaining_years": Value::Null,
-            "pending_delta_7d": Value::Null,
-            "reallocated_delta_7d": Value::Null,
-            "uncorrectable_delta_7d": Value::Null,
-            "temp_avg_7d": Value::Null,
-            "risk_level": base_risk,
-            "summary_tr": "Öngörü için en az 1 saat aralıklı 2 ölçüm geçmişi gerekiyor.",
-            "advice_tr": "Gerçek SMART ölçümleri geçmişte biriktikçe günlük yazma hızı, tahmini kalan SSD ömrü ve 7 günlük hata eğilimi burada hesaplanır."
-        });
+        return insufficient_forecast(sample_count, span_hours, base_risk);
     }
 
-    let latest_ts = samples.last().unwrap().0;
+    let (Some(&(latest_ts, last_7d)), Some(&(_, first_sample))) = (samples.last(), samples.first())
+    else {
+        return insufficient_forecast(sample_count, span_hours, base_risk);
+    };
     let cutoff_7d = latest_ts - Duration::days(7);
     let window_7d: Vec<&(DateTime<Utc>, &Value)> =
         samples.iter().filter(|(ts, _)| *ts >= cutoff_7d).collect();
@@ -97,9 +104,8 @@ pub fn compute_health_forecast(disk: &Disk, history: &[Value]) -> Value {
             .rev()
             .find(|(ts, _)| *ts < cutoff_7d)
             .map(|(_, v)| *v)
-            .unwrap_or(samples[0].1)
+            .unwrap_or(first_sample)
     };
-    let last_7d = samples.last().unwrap().1;
 
     let pending_delta_7d = parse_counter_delta(first_7d, last_7d, "197", true).unwrap_or(0);
     let reallocated_delta_7d = parse_counter_delta(first_7d, last_7d, "5", true).unwrap_or(0);
@@ -377,5 +383,27 @@ mod tests {
         assert_eq!(degrading["risk_level"], "critical");
         assert_eq!(degrading["uncorrectable_delta_7d"], 2);
         assert_eq!(degrading["pending_delta_7d"], 1);
+
+        let unsorted_and_outliers = vec![
+            json!({
+                "time": "2026-12-03T00:00:00Z",
+                "temperature_c": 42.0,
+                "counters": {}
+            }),
+            json!({
+                "time": "2026-12-01T00:00:00Z",
+                "temperature_c": -120.0,
+                "counters": {}
+            }),
+            json!({
+                "time": "2026-12-02T00:00:00Z",
+                "temperature_c": 220.0,
+                "counters": {}
+            }),
+        ];
+        let edge = compute_health_forecast(&ssd, &unsorted_and_outliers);
+        assert_eq!(edge["ready"], true);
+        assert_eq!(edge["temp_avg_7d"], 42.0);
+        assert_eq!(edge["span_hours"], 48.0);
     }
 }
