@@ -67,7 +67,12 @@ fn write_ebml_unknown_vint(buf: &mut [u8], pos: usize, width: usize) {
     }
 }
 
-fn parse_mkv_video_dims(tracks_payload: &[u8]) -> (Option<u32>, Option<u32>) {
+const MAX_EBML_DEPTH: usize = 32;
+
+fn parse_mkv_video_dims(tracks_payload: &[u8], depth: usize) -> (Option<u32>, Option<u32>) {
+    if depth >= MAX_EBML_DEPTH {
+        return (None, None);
+    }
     let mut w = None;
     let mut h = None;
     // Scan inside Tracks for Video (0xE0) -> PixelWidth (0xB0) & PixelHeight (0xBA)
@@ -82,7 +87,8 @@ fn parse_mkv_video_dims(tracks_payload: &[u8]) -> (Option<u32>, Option<u32>) {
                     .filter(|&end| end <= tracks_payload.len())
                 {
                     if id == 0xAE || id == 0xE0 {
-                        let (sw, sh) = parse_mkv_video_dims(&tracks_payload[body_start..body_end]);
+                        let (sw, sh) =
+                            parse_mkv_video_dims(&tracks_payload[body_start..body_end], depth + 1);
                         if w.is_none() {
                             w = sw;
                         }
@@ -223,7 +229,7 @@ pub(super) fn process_mkv(data: &[u8], build_output: bool) -> (Option<Vec<u8>>, 
                     .unwrap_or(data.len());
                 if body_end > body_start + 4 {
                     has_tracks = true;
-                    let (w, h) = parse_mkv_video_dims(&data[body_start..body_end]);
+                    let (w, h) = parse_mkv_video_dims(&data[body_start..body_end], 0);
                     if width.is_none() {
                         width = w;
                         height = h;

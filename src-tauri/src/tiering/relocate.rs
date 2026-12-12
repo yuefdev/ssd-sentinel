@@ -1,7 +1,7 @@
 use super::analyzer::volume_id_eq;
 use super::firewall::{
-    has_forbidden_components, is_existing_reparse, is_forbidden_in_test_sandbox, is_forbidden_path,
-    strip_verbatim,
+    has_forbidden_components, has_reparse_ancestor, is_existing_reparse,
+    is_forbidden_in_test_sandbox, is_forbidden_path, strip_verbatim,
 };
 #[cfg(windows)]
 use super::win;
@@ -93,7 +93,8 @@ fn copy_file_verified_with(
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Hedef klasör oluşturulamadı: {e}"))?;
     }
-    let mtime = std::fs::metadata(src).ok().and_then(|m| m.modified().ok());
+    let src_meta = std::fs::symlink_metadata(src).ok();
+    let mtime = src_meta.as_ref().and_then(|m| m.modified().ok());
     let mut reader =
         File::open(src).map_err(|e| format!("Kaynak dosya okunamadı ({}): {e}", src.display()))?;
     let mut writer = OpenOptions::new()
@@ -159,6 +160,16 @@ fn copy_file_verified_with(
     }
     if let Some(t) = mtime {
         let _ = writer.set_modified(t);
+    }
+    #[cfg(unix)]
+    if let Some(ref sm) = src_meta {
+        use std::os::unix::{fs::MetadataExt, io::AsRawFd};
+        if unsafe { libc::geteuid() } == 0 {
+            let _ = unsafe { libc::fchown(writer.as_raw_fd(), sm.uid(), sm.gid()) };
+        }
+    }
+    if let Some(ref sm) = src_meta {
+        let _ = std::fs::set_permissions(dst, sm.permissions());
     }
     drop(writer);
     drop(reader);
@@ -262,23 +273,33 @@ fn inspect_tree(src: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>, u64), String>
             } else if meta.is_file() {
                 total_bytes = total_bytes.saturating_add(meta.len());
                 files.push(rel);
+            } else {
+                return Err(
+                    "Directory contains a special non-regular filesystem entry; relocation blocked for safety."
+                        .into(),
+                );
             }
         }
     }
     Ok((subdirs, files, total_bytes))
 }
 
+type CopiedManifest = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
+
 fn copy_tree_verified_with(
     src: &Path,
     dst: &Path,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(u64, u64, u64, u64, &str),
-) -> Result<(u64, u64), String> {
+) -> Result<(u64, u64, CopiedManifest), String> {
     if cancel.load(Ordering::SeqCst) {
         return Err(process::CANCELLED.into());
     }
     let (subdirs, files, total_bytes) = inspect_tree(src)?;
-    std::fs::create_dir_all(dst).map_err(|e| format!("Hedef klasör oluşturulamadı: {e}"))?;
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Hedef klasör oluşturulamadı: {e}"))?;
+    }
+    std::fs::create_dir(dst).map_err(|e| format!("Hedef klasör oluşturulamadı: {e}"))?;
     for rel in &subdirs {
         if let Err(e) = std::fs::create_dir_all(dst.join(rel)) {
             let _ = std::fs::remove_dir_all(dst);
@@ -287,16 +308,52 @@ fn copy_tree_verified_with(
     }
     let mut progress = CopyProgress::new(total_bytes, on_progress);
     let mut copied_bytes = 0u64;
+    let mut manifest: CopiedManifest = Vec::with_capacity(files.len());
     for rel in &files {
-        match copy_file_verified_with(&src.join(rel), &dst.join(rel), cancel, &mut progress) {
-            Ok(n) => copied_bytes = copied_bytes.saturating_add(n),
+        let src_file = src.join(rel);
+        let pre_mtime = std::fs::symlink_metadata(&src_file)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        match copy_file_verified_with(&src_file, &dst.join(rel), cancel, &mut progress) {
+            Ok(n) => {
+                copied_bytes = copied_bytes.saturating_add(n);
+                manifest.push((rel.clone(), n, pre_mtime));
+            }
             Err(e) => {
                 let _ = std::fs::remove_dir_all(dst);
                 return Err(e);
             }
         }
     }
-    Ok((copied_bytes, files.len() as u64))
+    Ok((copied_bytes, files.len() as u64, manifest))
+}
+
+fn verify_staging_matches_manifest(
+    staging: &Path,
+    manifest: &[(PathBuf, u64, Option<std::time::SystemTime>)],
+) -> Result<(), String> {
+    let (_, staging_files, _) = inspect_tree(staging)?;
+    if staging_files.len() != manifest.len() {
+        return Err(
+            "Source directory was modified concurrently during relocation; original preserved."
+                .into(),
+        );
+    }
+    for (rel, expected_len, expected_mtime) in manifest {
+        let p = staging.join(rel);
+        let meta = std::fs::symlink_metadata(&p).map_err(|_| {
+            "Source directory was modified concurrently during relocation; original preserved."
+                .to_owned()
+        })?;
+        if !meta.is_file() || meta.len() != *expected_len || meta.modified().ok() != *expected_mtime
+        {
+            return Err(
+                "Source file was modified concurrently during relocation; original preserved."
+                    .into(),
+            );
+        }
+    }
+    Ok(())
 }
 
 fn unique_target_path(desired: PathBuf) -> PathBuf {
@@ -355,13 +412,19 @@ pub fn relocate_item_with_progress(
     if !platform::is_valid_volume_id(target_letter) {
         return Err("Geçersiz hedef bölüm/bağlama noktası.".into());
     }
-    if is_forbidden_path(source_path) {
+    if is_forbidden_path(source_path) || has_reparse_ancestor(source_path) {
         return Err("Sistem veya yasaklı yol katmanlama için reddedildi.".into());
     }
     let meta = std::fs::symlink_metadata(source_path)
         .map_err(|_| "Kaynak dosya veya klasör bulunamadı.".to_owned())?;
     let is_dir = meta.is_dir();
-    if has_forbidden_components(source_path, Some(is_dir)) || platform::reparse(source_path) {
+    let canon = source_path.canonicalize().ok();
+    if has_forbidden_components(source_path, Some(is_dir))
+        || canon
+            .as_deref()
+            .is_some_and(|c| is_forbidden_path(c) || has_forbidden_components(c, Some(is_dir)))
+        || platform::reparse(source_path)
+    {
         return Err("Sistem klasörü veya reparse point taşınamaz.".into());
     }
     let source_letter = drive_letter_of(source_path)
@@ -574,7 +637,7 @@ fn relocate_core(
 
     let mut cleanup_warning: Option<String> = None;
     let (copied_bytes, file_count, junction_created) = if is_dir {
-        let (bytes, files) =
+        let (bytes, files, manifest) =
             copy_tree_verified_with(source_path, &target_path, cancel, on_progress)?;
         if cancel.load(Ordering::SeqCst) {
             let _ = std::fs::remove_dir_all(&target_path);
@@ -587,16 +650,30 @@ fn relocate_core(
                 "Klasör şu anda başka bir program tarafından kullanılıyor; kaynak değiştirilmedi ({e})."
             ));
         }
+        if let Err(mod_err) = verify_staging_matches_manifest(&staging, &manifest) {
+            let restored = std::fs::rename(&staging, source_path).is_ok();
+            if restored {
+                let _ = std::fs::remove_dir_all(&target_path);
+            }
+            return Err(mod_err);
+        }
         let junction_ok = if create_junction {
             match create_directory_junction(source_path, &target_path) {
                 Ok(()) => true,
                 Err(j_err) => {
-                    // Roll back atomically: remove any partial dir at source_path, restore staging, delete target.
+                    // Roll back atomically: remove any partial dir at source_path, restore staging,
+                    // and only delete target_path if staging was successfully restored.
                     let _ = remove_junction_or_empty_dir(source_path);
-                    let _ = std::fs::rename(&staging, source_path);
-                    let _ = std::fs::remove_dir_all(&target_path);
+                    if std::fs::rename(&staging, source_path).is_ok() {
+                        let _ = std::fs::remove_dir_all(&target_path);
+                        return Err(format!(
+                            "NTFS Junction oluşturulamadı; kaynak özgün yerine geri alındı ({j_err})."
+                        ));
+                    }
                     return Err(format!(
-                        "NTFS Junction oluşturulamadı; kaynak özgün yerine geri alındı ({j_err})."
+                        "NTFS Junction failed and staging could not be restored; both staging ({}) and target ({}) were preserved ({j_err}).",
+                        staging.display(),
+                        target_path.display()
                     ));
                 }
             }
@@ -611,11 +688,24 @@ fn relocate_core(
         }
         (bytes, files, junction_ok)
     } else {
+        let pre_len = meta.len();
+        let pre_mtime = meta.modified().ok();
         let mut progress = CopyProgress::new(item_size, on_progress);
         let bytes = copy_file_verified_with(source_path, &target_path, cancel, &mut progress)?;
         if cancel.load(Ordering::SeqCst) {
             let _ = std::fs::remove_file(&target_path);
             return Err(process::CANCELLED.into());
+        }
+        let post_meta = std::fs::symlink_metadata(source_path).ok();
+        let changed = post_meta.as_ref().is_none_or(|pm| {
+            !pm.is_file() || pm.len() != pre_len || pm.modified().ok() != pre_mtime
+        });
+        if changed {
+            let _ = std::fs::remove_file(&target_path);
+            return Err(
+                "Source file was modified concurrently during relocation; original preserved."
+                    .into(),
+            );
         }
         if let Err(e) = std::fs::remove_file(source_path) {
             let _ = std::fs::remove_file(&target_path);
@@ -718,8 +808,12 @@ pub fn rollback_move_with_progress(
     {
         return Err("Geçersiz geri alma yolu.".into());
     }
-    if !target_path.exists() || platform::reparse(target_path) {
+    if !target_path.exists() || platform::reparse(target_path) || has_reparse_ancestor(target_path)
+    {
         return Err("Taşınmış hedef öğe diskte bulunamadı veya reparse point.".into());
+    }
+    if source_path.parent().is_some_and(has_reparse_ancestor) {
+        return Err("Geçersiz geri alma yolu.".into());
     }
 
     let is_dir = rec["is_dir"].as_bool().unwrap_or(target_path.is_dir());
@@ -727,7 +821,7 @@ pub fn rollback_move_with_progress(
     let mut cleanup_warning: Option<String> = None;
 
     let (restored_bytes, restored_files) = if is_dir {
-        let removed_junction = if junction_created {
+        let has_live_junction = if junction_created {
             if std::fs::symlink_metadata(source_path).is_ok() {
                 if !is_existing_reparse(source_path) {
                     return Err(
@@ -735,7 +829,14 @@ pub fn rollback_move_with_progress(
                             .into(),
                     );
                 }
-                remove_junction_only(source_path)?;
+                if let (Ok(sc), Ok(tc)) = (source_path.canonicalize(), target_path.canonicalize()) {
+                    if sc != tc {
+                        return Err(
+                            "Existing junction at source path does not point to the recorded archive target; rollback aborted."
+                                .into(),
+                        );
+                    }
+                }
                 true
             } else {
                 false
@@ -747,29 +848,74 @@ pub fn rollback_move_with_progress(
             false
         };
 
-        match copy_tree_verified_with(target_path, source_path, cancel, on_progress) {
-            Ok((bytes, files)) => {
-                if let Err(e) = std::fs::remove_dir_all(target_path) {
-                    cleanup_warning = Some(format!(
-                        "Öğe geri alındı ancak arşiv kopyası ({}) temizlenemedi: {e}",
-                        target_path.display()
+        // Check available space on the source volume before staging copy.
+        let (_, _, needed_bytes) = inspect_tree(target_path)?;
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            let mut probe = source_path.parent().unwrap_or(source_path);
+            while !probe.exists() {
+                match probe.parent() {
+                    Some(p) => probe = p,
+                    None => break,
+                }
+            }
+            #[cfg(windows)]
+            let space = win::volume_free_space(&probe.to_string_lossy());
+            #[cfg(target_os = "linux")]
+            let space = crate::platform_linux::statvfs_bytes(probe);
+            if let Some((_, free_avail)) = space {
+                if free_avail < needed_bytes {
+                    return Err(format!(
+                        "Insufficient free space on source volume for rollback (needed: {:.2} GiB, available: {:.2} GiB).",
+                        needed_bytes as f64 / (GIB as f64),
+                        free_avail as f64 / (GIB as f64)
                     ));
                 }
-                (bytes, files)
-            }
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(source_path);
-                if removed_junction || junction_created {
-                    let _ = create_directory_junction(source_path, target_path);
-                }
-                if err == process::CANCELLED {
-                    return Err(err);
-                }
-                return Err(format!(
-                    "Geri kopyalama başarısız; hedef veri ve junction korundu ({err})."
-                ));
             }
         }
+
+        // Staging-first rollback: copy and SHA-256 verify into a sibling staging directory
+        // while the live junction remains intact, then swap atomically.
+        let staging = staging_sibling_path(source_path)?;
+        let (bytes, files, _) =
+            match copy_tree_verified_with(target_path, &staging, cancel, on_progress) {
+                Ok(res) => res,
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(&staging);
+                    if err == process::CANCELLED {
+                        return Err(err);
+                    }
+                    return Err(format!(
+                        "Geri kopyalama başarısız; hedef veri ve junction korundu ({err})."
+                    ));
+                }
+            };
+        if cancel.load(Ordering::SeqCst) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(process::CANCELLED.into());
+        }
+        if has_live_junction {
+            if let Err(e) = remove_junction_only(source_path) {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(e);
+            }
+        }
+        if let Err(e) = std::fs::rename(&staging, source_path) {
+            let _ = std::fs::remove_dir_all(&staging);
+            if has_live_junction || junction_created {
+                let _ = create_directory_junction(source_path, target_path);
+            }
+            return Err(format!(
+                "Geri kopyalama başarısız; hedef veri ve junction korundu ({e})."
+            ));
+        }
+        if let Err(e) = std::fs::remove_dir_all(target_path) {
+            cleanup_warning = Some(format!(
+                "Öğe geri alındı ancak arşiv kopyası ({}) temizlenemedi: {e}",
+                target_path.display()
+            ));
+        }
+        (bytes, files)
     } else {
         if std::fs::symlink_metadata(source_path).is_ok() {
             return Err("Özgün konumda zaten bir dosya var; geri alma reddedildi.".into());

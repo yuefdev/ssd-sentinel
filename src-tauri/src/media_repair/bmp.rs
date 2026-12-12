@@ -150,8 +150,8 @@ pub(super) fn process_bmp(data: &[u8], build_output: bool) -> (Option<Vec<u8>>, 
         );
     }
 
-    // RLE4 / RLE8 BMP
-    if avail_pixels >= 2 {
+    // RLE4 / RLE8 BMP (do not append RLE EOI markers to BI_JPEG / BI_PNG streams)
+    if matches!(bi_compression, 1 | 2) && avail_pixels >= 2 {
         let expected_end = bf_off_bits.saturating_add(bi_size_image);
         if bi_size_image > 0
             && expected_end <= data.len()

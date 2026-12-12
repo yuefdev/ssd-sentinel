@@ -151,14 +151,15 @@ fn parse_jpeg(data: &[u8]) -> JpegParseResult {
         } else {
             // Entropy-coded scan segment after SOS.
             let mut zero_run = 0usize;
+            let mut first_zero_cut: Option<usize> = None;
             while pos < data.len() {
                 let b = data[pos];
                 if b == 0x00 {
                     zero_run += 1;
-                    if zero_run >= 512 {
-                        // Hit a TRIM/zero-filled disk sector boundary inside truncated scan.
-                        res.best_valid_end = pos + 1 - zero_run;
-                        break 'outer;
+                    if zero_run >= 512 && first_zero_cut.is_none() {
+                        // Remember a potential TRIM/zero-filled disk sector boundary, but keep
+                        // scanning in case a real `FF D9` EOI appears later in a valid large photo.
+                        first_zero_cut = Some(pos + 1 - zero_run);
                     }
                     pos += 1;
                     continue;
@@ -176,7 +177,7 @@ fn parse_jpeg(data: &[u8]) -> JpegParseResult {
                 }
                 if pos >= data.len() {
                     // Dangling 0xFF at EOF — keep valid data right before it.
-                    res.best_valid_end = ff_start;
+                    res.best_valid_end = first_zero_cut.unwrap_or(ff_start);
                     break 'outer;
                 }
                 let next = data[pos];
@@ -210,20 +211,20 @@ fn parse_jpeg(data: &[u8]) -> JpegParseResult {
                             in_scan = false;
                             continue 'outer;
                         } else {
-                            res.best_valid_end = ff_start;
+                            res.best_valid_end = first_zero_cut.unwrap_or(ff_start);
                             break 'outer;
                         }
                     }
                     _ => {
                         // Invalid unstuffed marker in entropy stream (overwritten tail sector).
-                        res.best_valid_end = ff_start;
+                        res.best_valid_end = first_zero_cut.unwrap_or(ff_start);
                         break 'outer;
                     }
                 }
             }
 
             if pos >= data.len() {
-                res.best_valid_end = data.len();
+                res.best_valid_end = first_zero_cut.unwrap_or(data.len());
                 break;
             }
         }

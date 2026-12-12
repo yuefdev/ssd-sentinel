@@ -341,10 +341,13 @@ fn find_matching_vss_shadows(letter: &str) -> Vec<String> {
 }
 
 fn vss_relative_path(shadow_root: &str, abs_path: &str) -> Option<PathBuf> {
-    if abs_path.len() < 4 || abs_path.as_bytes()[1] != b':' {
+    if abs_path.len() < 4
+        || abs_path.as_bytes()[1] != b':'
+        || !matches!(abs_path.as_bytes()[2], b'\\' | b'/')
+    {
         return None;
     }
-    let rel = abs_path[3..].trim_start_matches('\\');
+    let rel = abs_path[3..].trim_start_matches(['\\', '/']);
     if rel.is_empty() {
         return None;
     }
@@ -889,6 +892,10 @@ pub fn collect_windows_forensics(letter: &str) -> ForensicSweep {
                         &mut dlen,
                     )
                 };
+                if rc == 234 {
+                    idx += 1;
+                    continue;
+                }
                 if rc != 0 {
                     break;
                 }
@@ -948,6 +955,10 @@ pub fn collect_windows_forensics(letter: &str) -> ForensicSweep {
                         &mut dlen,
                     )
                 };
+                if rc == 234 {
+                    idx += 1;
+                    continue;
+                }
                 if rc != 0 {
                     break;
                 }
@@ -1005,6 +1016,10 @@ pub fn collect_windows_forensics(letter: &str) -> ForensicSweep {
                     &mut dlen,
                 )
             };
+            if rc == 234 && idx < 4096 {
+                idx += 1;
+                continue;
+            }
             if rc != 0 || idx >= 4096 {
                 break;
             }

@@ -57,11 +57,12 @@ fn apply_usa_fixup(record: &[u8]) -> Option<Vec<u8>> {
         let usn = [buf[usa_off], buf[usa_off + 1]];
         for s in 1..usa_cnt {
             let end = s * 512 - 2;
-            if end + 2 <= buf.len() && buf[end..end + 2] == usn {
-                let seq_off = usa_off + s * 2;
-                buf[end] = buf[seq_off];
-                buf[end + 1] = buf[seq_off + 1];
+            if end + 2 > buf.len() || buf[end..end + 2] != usn {
+                return None;
             }
+            let seq_off = usa_off + s * 2;
+            buf[end] = buf[seq_off];
+            buf[end + 1] = buf[seq_off + 1];
         }
     }
     Some(buf)
@@ -84,7 +85,7 @@ pub(super) fn extract_mft_runs(record: &[u8], cluster_bytes: u64) -> Option<Vec<
         }
         let non_resident = buf[attr_off + 8] != 0;
         let name_len = buf[attr_off + 9];
-        if attr_type == 0x80 && name_len == 0 && non_resident && attr_off + 56 <= buf.len() {
+        if attr_type == 0x80 && name_len == 0 && non_resident && attr_len >= 56 {
             let run_off =
                 u16::from_le_bytes(buf[attr_off + 32..attr_off + 34].try_into().ok()?) as usize;
             if attr_off + run_off <= attr_off + attr_len {
@@ -153,7 +154,10 @@ pub fn parse_mft_entry(record: &[u8], record_index: u64, cluster_bytes: u64) -> 
                 let ns = buf[base + 65];
                 let name_end = (base + 66 + fn_chars * 2).min(attr_off + attr_len);
                 let decoded = decode_utf16le(&buf[base + 66..name_end]);
-                if !decoded.is_empty() && !decoded.starts_with('$') && (best_ns == 2 || ns != 2) {
+                if !decoded.is_empty()
+                    && !decoded.starts_with('$')
+                    && (best_name.is_empty() || best_ns == 2 || ns != 2)
+                {
                     best_name = decoded;
                     best_ns = ns;
                     parent_record = p_idx;
@@ -171,7 +175,7 @@ pub fn parse_mft_entry(record: &[u8], record_index: u64, cluster_bytes: u64) -> 
                     real_size = (end - start) as u64;
                     resident_bytes = Some(buf[start..end].to_vec());
                 }
-            } else if non_resident && attr_off + 56 <= buf.len() {
+            } else if non_resident && attr_len >= 56 {
                 let run_off =
                     u16::from_le_bytes(buf[attr_off + 32..attr_off + 34].try_into().ok()?) as usize;
                 let rs = u64::from_le_bytes(buf[attr_off + 48..attr_off + 56].try_into().ok()?);

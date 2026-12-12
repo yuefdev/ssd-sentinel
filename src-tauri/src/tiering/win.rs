@@ -466,10 +466,12 @@ fn collect_safe_user_files(
             let Ok(rel) = p.strip_prefix(root) else {
                 continue;
             };
-            let Ok(meta) = entry.metadata() else {
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
                 continue;
             };
-            if has_forbidden_components(rel, Some(meta.is_dir())) {
+            if has_forbidden_components(rel, Some(meta.is_dir()))
+                && !(meta.is_dir() && firewall::is_traversal_only_container(rel))
+            {
                 continue;
             }
             if meta.is_dir() {
