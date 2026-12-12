@@ -26,6 +26,35 @@ pub(super) fn sanitize_filename(raw: &str) -> String {
         .collect()
 }
 
+fn is_windows_reserved_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim();
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub(super) fn sanitize_dest_filename(raw: &str) -> String {
     let base = Path::new(raw)
         .file_name()
@@ -37,11 +66,14 @@ pub(super) fn sanitize_dest_filename(raw: &str) -> String {
             !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
         })
         .collect();
-    let trimmed = cleaned.trim().trim_matches('.');
+    let truncated: String = cleaned.trim().trim_matches('.').chars().take(120).collect();
+    let trimmed = truncated.trim().trim_end_matches('.');
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         "kurtarilan_dosya.bin".into()
+    } else if is_windows_reserved_device_name(trimmed) {
+        format!("_{trimmed}")
     } else {
-        trimmed.chars().take(120).collect()
+        trimmed.to_owned()
     }
 }
 
@@ -119,6 +151,21 @@ pub(super) fn extension_of(path: &str) -> String {
 pub(super) fn drive_letter_of(path: &Path) -> Option<char> {
     let s = path.to_string_lossy();
     let trimmed = s.strip_prefix("\\\\?\\").unwrap_or(&s);
+    // Recognize UNC admin-share loopback paths such as `\\localhost\D$\...` or `\\127.0.0.1\C$\...`.
+    if let Some(unc) = trimmed
+        .strip_prefix("UNC\\")
+        .or_else(|| trimmed.strip_prefix("unc\\"))
+        .or_else(|| trimmed.strip_prefix("\\\\"))
+    {
+        let mut parts = unc.split(['\\', '/']).filter(|p| !p.is_empty());
+        if let (Some(host), Some(share)) = (parts.next(), parts.next()) {
+            let is_local = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
+            let sb = share.as_bytes();
+            if is_local && sb.len() == 2 && sb[0].is_ascii_alphabetic() && sb[1] == b'$' {
+                return Some((sb[0] as char).to_ascii_uppercase());
+            }
+        }
+    }
     let mut chars = trimmed.chars();
     let c0 = chars.next()?;
     let c1 = chars.next()?;
@@ -132,21 +179,62 @@ pub(super) fn same_source_volume(source_id: &str, dest_path: &Path) -> bool {
     }
     #[cfg(target_os = "linux")]
     if trimmed.starts_with('/') {
+        use std::os::unix::fs::MetadataExt;
         let src_norm = platform::normalize_volume_id(trimmed);
-        let dest_str = dest_path.to_string_lossy();
-        let best = crate::platform_linux::mounted_volumes()
-            .into_iter()
+        // Compare st_dev directly when both paths exist (catches bind mounts and Btrfs subvolumes).
+        let mut dest_probe = dest_path;
+        while !dest_probe.exists() {
+            match dest_probe.parent() {
+                Some(p) if !p.as_os_str().is_empty() => dest_probe = p,
+                _ => break,
+            }
+        }
+        if let (Ok(sm), Ok(dm)) = (
+            std::fs::metadata(Path::new(&src_norm)),
+            std::fs::metadata(dest_probe),
+        ) {
+            if sm.dev() == dm.dev() {
+                return true;
+            }
+        }
+        let dest_str = dest_probe.to_string_lossy();
+        let mounts = crate::platform_linux::mounted_volumes();
+        let best_dest = mounts
+            .iter()
             .filter(|v| {
                 let mp = v.mount_point.as_str();
                 mp == "/" || dest_str == mp || dest_str.starts_with(&format!("{mp}/"))
             })
             .max_by_key(|v| v.mount_point.len());
-        return best.is_some_and(|v| platform::normalize_volume_id(&v.mount_point) == src_norm);
+        if let Some(bd) = best_dest {
+            if platform::normalize_volume_id(&bd.mount_point) == src_norm {
+                return true;
+            }
+            // Compare underlying block device (handles `/dev/*` source_id and Btrfs subvolumes).
+            let src_dev = if trimmed.starts_with("/dev/") {
+                Some(trimmed.to_owned())
+            } else {
+                mounts
+                    .iter()
+                    .find(|v| platform::normalize_volume_id(&v.mount_point) == src_norm)
+                    .map(|v| v.source.clone())
+            };
+            if let Some(sd) = src_dev {
+                let c_src = std::fs::canonicalize(&sd).unwrap_or_else(|_| PathBuf::from(&sd));
+                let c_dst =
+                    std::fs::canonicalize(&bd.source).unwrap_or_else(|_| PathBuf::from(&bd.source));
+                if c_src == c_dst {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
-    if let Some(src_char) = trimmed
+    let clean_letter = trimmed.trim_end_matches([':', '\\', '/']);
+    if let Some(src_char) = clean_letter
         .chars()
         .next()
-        .filter(|c| c.is_ascii_alphabetic() && trimmed.trim_end_matches(':').len() == 1)
+        .filter(|c| c.is_ascii_alphabetic() && clean_letter.len() == 1)
         .map(|c| c.to_ascii_uppercase())
     {
         #[cfg(windows)]

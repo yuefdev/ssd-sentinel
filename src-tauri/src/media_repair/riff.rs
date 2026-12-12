@@ -420,7 +420,7 @@ pub(super) fn process_wav(data: &[u8], build_output: bool) -> (Option<Vec<u8>>, 
         );
     }
 
-    let riff_truncated = declared_riff_total > data.len();
+    let riff_truncated = declared_riff_total > data.len() || declared_riff_total < data_off + 8;
     if !riff_truncated && !data_truncated {
         return (
             if build_output {
