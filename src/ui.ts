@@ -578,20 +578,23 @@ export function checkpointProgress(
     | undefined,
 ): { completed: number; total: number; percent: number } {
   if (!cp) return { completed: 0, total: 200, percent: 0 };
-  const total = Math.max(1, Number(cp.total_zones ?? 200));
-  const completed = Math.max(
-    0,
-    Math.min(total, Number(cp.completed_zones ?? cp.next_zone ?? 0)),
-  );
+  const rawTotal = Number(cp.total_zones ?? 200);
+  const total = Number.isFinite(rawTotal) ? Math.max(1, rawTotal) : 200;
+  const rawCompleted = Number(cp.completed_zones ?? cp.next_zone ?? 0);
+  const completed = Number.isFinite(rawCompleted)
+    ? Math.max(0, Math.min(total, rawCompleted))
+    : 0;
+  const rawDone = cp.done_bytes != null ? Number(cp.done_bytes) : Number.NaN;
+  const rawDisk = cp.disk_bytes != null ? Number(cp.disk_bytes) : Number.NaN;
   const percent =
     typeof cp.progress_percent === "number" &&
     Number.isFinite(cp.progress_percent)
       ? Math.max(0, Math.min(100, Math.round(cp.progress_percent)))
-      : cp.disk_bytes && cp.done_bytes != null && cp.disk_bytes > 0
-        ? Math.max(
-            0,
-            Math.min(100, Math.round((cp.done_bytes / cp.disk_bytes) * 100)),
-          )
+      : Number.isFinite(rawDisk) &&
+          rawDisk > 0 &&
+          Number.isFinite(rawDone) &&
+          rawDone >= 0
+        ? Math.max(0, Math.min(100, Math.round((rawDone / rawDisk) * 100)))
         : Math.round((completed / total) * 100);
   return { completed, total, percent };
 }

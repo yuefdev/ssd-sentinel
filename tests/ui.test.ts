@@ -309,6 +309,24 @@ test("computeSurfaceStepper and checkpointProgress reflect active scan, diagnosi
     checkpointProgress({ done_bytes: 500, disk_bytes: 1000, next_zone: 100 }),
     { completed: 100, total: 200, percent: 50 },
   );
+  assert.deepEqual(
+    checkpointProgress({
+      total_zones: Number.NaN,
+      completed_zones: Number.POSITIVE_INFINITY,
+      done_bytes: Number.NaN,
+      disk_bytes: 1000,
+    }),
+    { completed: 0, total: 200, percent: 0 },
+  );
+  assert.deepEqual(
+    checkpointProgress({
+      total_zones: -10,
+      completed_zones: -5,
+      done_bytes: -50,
+      disk_bytes: Number.POSITIVE_INFINITY,
+    }),
+    { completed: 0, total: 1, percent: 0 },
+  );
 });
 
 test("computePollSignature ignores live performance jitter off the performance page", () => {
