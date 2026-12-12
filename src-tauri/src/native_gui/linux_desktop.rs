@@ -443,6 +443,42 @@ pub fn verify_downloaded_sha256(path: &Path, expected_hex: &str) -> Result<(), S
 }
 
 #[allow(dead_code)]
+fn write_verified_stream(
+    mut reader: impl Read,
+    dest: &Path,
+    expected_sha256: Option<&str>,
+) -> Result<(), String> {
+    let tmp = dest.with_extension("part");
+    let res = (|| -> Result<(), String> {
+        {
+            let mut out = File::create(&tmp).map_err(|e| e.to_string())?;
+            let mut buf = [0u8; 64 * 1024];
+            let mut total = 0usize;
+            loop {
+                let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                total += n;
+                if total > 256 * 1024 * 1024 {
+                    return Err("Update package exceeded 256 MiB limit.".into());
+                }
+                out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            }
+            out.sync_all().map_err(|e| e.to_string())?;
+        }
+        if let Some(hex) = expected_sha256 {
+            verify_downloaded_sha256(&tmp, hex)?;
+        }
+        std::fs::rename(&tmp, dest).map_err(|e| e.to_string())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+#[allow(dead_code)]
 pub fn download_verified_asset(
     url: &str,
     dest: &Path,
@@ -456,31 +492,7 @@ pub fn download_verified_asset(
         .build()
         .new_agent();
     let resp = agent.get(url).call().map_err(|e| e.to_string())?;
-    let mut reader = resp.into_body().into_reader();
-    let tmp = dest.with_extension("part");
-    let mut out = File::create(&tmp).map_err(|e| e.to_string())?;
-    let mut buf = [0u8; 64 * 1024];
-    let mut total = 0usize;
-    loop {
-        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        total += n;
-        if total > 256 * 1024 * 1024 {
-            let _ = std::fs::remove_file(&tmp);
-            return Err("Update package exceeded 256 MiB limit.".into());
-        }
-        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-    }
-    out.sync_all().map_err(|e| e.to_string())?;
-    if let Some(hex) = expected_sha256 {
-        if let Err(e) = verify_downloaded_sha256(&tmp, hex) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-    }
-    std::fs::rename(&tmp, dest).map_err(|e| e.to_string())
+    write_verified_stream(resp.into_body().into_reader(), dest, expected_sha256)
 }
 
 #[cfg(test)]
@@ -594,5 +606,25 @@ mod tests {
             validate_open_target("/tmp/report.html").unwrap(),
             "/tmp/report.html"
         );
+    }
+
+    #[test]
+    fn write_verified_stream_cleans_up_part_file_on_io_error() {
+        struct FailingReader;
+        impl Read for FailingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "simulated stream read error",
+                ))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("update.deb");
+        let part = dest.with_extension("part");
+        let err = write_verified_stream(FailingReader, &dest, None).unwrap_err();
+        assert!(err.contains("simulated stream read error"));
+        assert!(!part.exists(), ".part file must be removed on I/O failure");
+        assert!(!dest.exists());
     }
 }
