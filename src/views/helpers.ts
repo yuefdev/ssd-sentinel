@@ -155,6 +155,9 @@ export function autoSurfaceMibFor(mode: string, d: Disk, currentLetter: string):
 
 export function durationText(minutes: number): string {
   const lang = getLang();
+  if (!Number.isFinite(minutes) || minutes < 0) {
+    return L("Bilinmiyor", "Unknown", lang);
+  }
   if (minutes < 1) return L("1 dakikadan az", "Under 1 min", lang);
   if (minutes < 60) return `~${Math.round(minutes)} ${L("dk", "min", lang)}`;
   const hrs = (minutes / 60).toFixed(1);

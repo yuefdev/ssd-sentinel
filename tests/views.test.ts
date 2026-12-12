@@ -5,6 +5,7 @@ import {
   active,
   date,
   disabledReasonFor,
+  durationText,
   fmt,
   fmtBytes,
   fmtVolume,
@@ -124,6 +125,12 @@ test("view helpers format volumes, badges, option buttons, and write guards", ()
   assert.equal(date("not-a-date"), "Not read yet");
   assert.equal(date(null), "Not read yet");
   assert.notEqual(date("2026-12-10T10:00:00Z"), "Not read yet");
+  assert.equal(durationText(Number.NaN), "Unknown");
+  assert.equal(durationText(-5), "Unknown");
+  assert.equal(durationText(Number.POSITIVE_INFINITY), "Unknown");
+  assert.equal(durationText(0.5), "Under 1 min");
+  assert.equal(durationText(15), "~15 min");
+  assert.equal(durationText(90), "~1.5 hrs");
   assert.equal(fmtVolume("C"), "C:");
   assert.equal(fmtVolume("/mnt/data"), "/mnt/data");
   assert.equal(active(null), false);
