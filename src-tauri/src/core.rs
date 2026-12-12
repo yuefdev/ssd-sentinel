@@ -1750,6 +1750,7 @@ impl Core {
 
     fn resolve_source_volume(disk: &Disk, source_path: &str) -> Option<String> {
         let trimmed = source_path.trim();
+        let trimmed = trimmed.strip_prefix("\\\\?\\").unwrap_or(trimmed);
         let bytes = trimmed.as_bytes();
         if bytes.len() >= 3
             && bytes[0].is_ascii_alphabetic()
@@ -2487,5 +2488,29 @@ mod tests {
         assert_eq!(val["min_file_bytes"], 1024);
 
         core.shutdown();
+    }
+
+    #[test]
+    fn resolve_source_volume_strips_windows_verbatim_prefix() {
+        let mut disk = model::normalise(&json!({}));
+        disk.volumes = vec![json!({"letter": "/"}), json!({"letter": "/mnt/data"})];
+
+        assert_eq!(
+            Core::resolve_source_volume(&disk, r"C:\App\bin"),
+            Some("C".into())
+        );
+        assert_eq!(
+            Core::resolve_source_volume(&disk, r"\\?\d:\Data\file.bin"),
+            Some("D".into())
+        );
+        assert_eq!(
+            Core::resolve_source_volume(&disk, r"\\?\UNC\server\share\file"),
+            None
+        );
+        assert_eq!(
+            Core::resolve_source_volume(&disk, "/mnt/data/projects/foo"),
+            Some("/mnt/data".into())
+        );
+        assert_eq!(Core::resolve_source_volume(&disk, "relative/path"), None);
     }
 }
