@@ -15,6 +15,7 @@ import {
 import { historyView } from "../src/views/history.ts";
 import { describeOptimization, optimizeApiFor, renderDryRunBox } from "../src/views/modals.ts";
 import { overviewView } from "../src/views/overview.ts";
+import { performanceView } from "../src/views/performance.ts";
 import { activeRecoveryTab, recoveryScanDetails } from "../src/views/recovery.ts";
 import { header, navigation } from "../src/views/shell.ts";
 import { smartView } from "../src/views/smart.ts";
@@ -442,4 +443,41 @@ test("modals renderDryRunBox, describeOptimization, and optimizeApiFor", () => {
   setLang("tr");
   const [trTitle] = describeOptimization("write_cache", "0:C", "enable");
   assert.equal(trTitle, "Donanım yazma önbelleğini etkinleştir?");
+});
+
+test("performanceView escapes backend performance error HTML", () => {
+  setLang("en");
+  const d = sampleDisk();
+  const st = sampleState({
+    performance: {
+      disks: [],
+      error: '<img src=x onerror=alert(1)>',
+    },
+    profiles: { nvme: [] },
+    engine: { name: "Mock", available: true },
+  });
+  const html = performanceView({
+    disk: d,
+    state: st,
+    letter: "C",
+    livePoints: [],
+    job: null,
+    benchmarkHistory: [],
+    bench: {
+      profile: "nvme",
+      mode: "read",
+      size_mib: 256,
+      repeats: 1,
+      seconds: 5,
+      interval: 0,
+      data: "random",
+      row: "all",
+    },
+    benchPreset: "quick",
+    unit: "mb_s",
+    pending: false,
+  });
+  assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"));
+  assert.ok(!html.includes("<img src=x onerror=alert(1)>"));
+  setLang("tr");
 });
