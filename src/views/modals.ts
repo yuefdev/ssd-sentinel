@@ -2,6 +2,15 @@ import { L } from "../i18n.ts";
 import { escape as e } from "../ui.ts";
 import { pill } from "./helpers.ts";
 
+const SAFE_IMAGE_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=\s]+$/i;
+
+export function safeImageDataUrl(url: string | null | undefined): string | null {
+  const trimmed = (url ?? "").trim();
+  if (!trimmed || !SAFE_IMAGE_DATA_URL_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
 export interface DryRunSpec {
   mode: "read_only" | "mutating" | "system";
   target: string;

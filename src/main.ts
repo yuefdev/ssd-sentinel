@@ -76,6 +76,7 @@ import {
   describeOptimization,
   optimizeApiFor,
   renderDryRunBox,
+  safeImageDataUrl,
   type DryRunSpec,
 } from "./views/modals";
 import {
@@ -669,9 +670,14 @@ async function openRecoveryPreview(
     let body = repairBanner;
     let detailsItem = item;
     if (res.kind === "image") {
-      const dims =
-        res.width && res.height ? ` · ${res.width}×${res.height}` : "";
-      body = `${repairBanner}<div class="preview-image-wrap"><img class="preview-image" src="${e(res.data_url)}" alt="${e(itemName)}"></div><p class="preview-meta">${e(res.mime)}${dims} · ${fmtBytes(res.size_bytes)}</p>`;
+      const safeUrl = safeImageDataUrl(res.data_url);
+      if (safeUrl) {
+        const dims =
+          res.width && res.height ? ` · ${res.width}×${res.height}` : "";
+        body = `${repairBanner}<div class="preview-image-wrap"><img class="preview-image" src="${e(safeUrl)}" alt="${e(itemName)}"></div><p class="preview-meta">${e(res.mime)}${dims} · ${fmtBytes(res.size_bytes)}</p>`;
+      } else {
+        body = `${repairBanner}<div class="preview-unavailable">${icon("info")}<div><strong>${L("Önizleme kullanılamıyor", "Preview unavailable", lang)}</strong><p>${L("Görsel veri biçimi güvenli değil.", "Image preview data format is unsafe.", lang)}</p></div></div>`;
+      }
     } else if (res.kind === "text") {
       const maskedCount = Number(res.secrets_masked ?? 0);
       const hasSecretMask = maskedCount > 0 && typeof res.raw_text === "string";

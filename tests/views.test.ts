@@ -17,7 +17,7 @@ import {
   writeDisabledReasonFor,
 } from "../src/views/helpers.ts";
 import { historyView } from "../src/views/history.ts";
-import { describeOptimization, optimizeApiFor, renderDryRunBox } from "../src/views/modals.ts";
+import { describeOptimization, optimizeApiFor, renderDryRunBox, safeImageDataUrl } from "../src/views/modals.ts";
 import { overviewView } from "../src/views/overview.ts";
 import { performanceView } from "../src/views/performance.ts";
 import { activeRecoveryTab, recoveryScanDetails } from "../src/views/recovery.ts";
@@ -530,6 +530,15 @@ test("modals renderDryRunBox, describeOptimization, and optimizeApiFor", () => {
   setLang("tr");
   const [trTitle] = describeOptimization("write_cache", "0:C", "enable");
   assert.equal(trTitle, "Donanım yazma önbelleğini etkinleştir?");
+
+  assert.equal(safeImageDataUrl("data:image/png;base64,iVBORw0KGgo="), "data:image/png;base64,iVBORw0KGgo=");
+  assert.equal(safeImageDataUrl(" data:image/jpeg;base64,/9j/4AAQ== "), "data:image/jpeg;base64,/9j/4AAQ==");
+  assert.equal(safeImageDataUrl("data:image/webp;base64,UklGRh4="), "data:image/webp;base64,UklGRh4=");
+  assert.equal(safeImageDataUrl("javascript:alert(1)"), null);
+  assert.equal(safeImageDataUrl("data:image/svg+xml;base64,PHN2Zy8+"), null);
+  assert.equal(safeImageDataUrl("http://example.com/a.png"), null);
+  assert.equal(safeImageDataUrl(""), null);
+  assert.equal(safeImageDataUrl(null), null);
 });
 
 test("performanceView escapes backend performance error HTML", () => {
