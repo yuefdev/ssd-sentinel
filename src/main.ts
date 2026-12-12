@@ -180,6 +180,10 @@ let unit: "mb_s" | "iops" | "latency_us" = "mb_s";
 const livePoints = new Map<string, { read: number; write: number }[]>();
 const root = document.querySelector<HTMLDivElement>("#app")!;
 const dialog = document.querySelector<HTMLDialogElement>("#confirmation")!;
+function showDialogModal() {
+  if (dialog.open) dialog.close();
+  dialog.showModal();
+}
 const theme =
   localStorage.getItem("sentinel-theme") === "light" ? "light" : "dark";
 document.documentElement.dataset.theme = theme;
@@ -656,7 +660,7 @@ async function openRecoveryPreview(
   dialog.innerHTML = `<div class="preview-modal"><div class="preview-head">${heading}</div><p class="muted" role="status">${L("Önizleme hazırlanıyor…", "Loading preview…", lang)}</p><div class="dialog-actions">${close}</div></div>`;
   const loading = dialog.firstElementChild;
   dialog.querySelector("#close-result")?.addEventListener("click", () => dialog.close());
-  dialog.showModal();
+  showDialogModal();
   try {
     const res = await invoke<RecoveryPreview>("preview_recovered_item", {
       jobId,
@@ -768,7 +772,7 @@ function confirm(
   dryRun?: DryRunSpec,
 ) {
   dialog.innerHTML = `<div class="dialog-icon">${icon(dryRun?.mode === "read_only" ? "shield" : "alert")}</div><h2 id="confirm-title">${e(title)}</h2><p>${e(body)}</p>${renderDryRunBox(dryRun)}<div class="dialog-actions"><button class="button quiet" id="confirm-cancel">${L("Vazgeç", "Cancel")}</button><button class="button primary" id="confirm-run">${L("Onayla ve başlat", "Confirm &amp; run")} ${icon("arrow")}</button></div>`;
-  dialog.showModal();
+  showDialogModal();
   document
     .querySelector("#confirm-cancel")!
     .addEventListener("click", () => dialog.close());
@@ -2164,7 +2168,7 @@ root.addEventListener("click", (event) => {
         letter: selectedLetter,
       });
       dialog.innerHTML = `<h2 id="confirm-title">${action === "logs" ? L("SMART günlükleri", "SMART device logs") : L("İşlem sonucu", "Action result")}</h2><pre>${e(JSON.stringify(result, null, 2))}</pre><button class="button primary" id="close-result">${L("Kapat", "Close")}</button>`;
-      dialog.showModal();
+      showDialogModal();
       document
         .querySelector("#close-result")!
         .addEventListener("click", () => dialog.close());
