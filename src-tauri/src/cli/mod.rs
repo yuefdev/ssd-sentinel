@@ -192,6 +192,10 @@ pub fn run(args: &[String]) -> i32 {
         print_help();
         return 0;
     }
+    if has_flag(args, "--version") || has_flag(args, "-V") {
+        println!("ssd-sentinel {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
 
     let pos = positional_args(args);
     let Some(sub) = pos.first().map(String::as_str) else {
@@ -1237,5 +1241,12 @@ mod tests {
             ])),
             1
         );
+    }
+
+    #[test]
+    fn version_flags_return_zero_in_cli_run() {
+        assert_eq!(run(&vecs(&["--version"])), 0);
+        assert_eq!(run(&vecs(&["-V"])), 0);
+        assert_eq!(run(&vecs(&["--help"])), 0);
     }
 }
