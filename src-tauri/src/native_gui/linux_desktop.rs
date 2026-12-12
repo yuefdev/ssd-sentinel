@@ -209,11 +209,16 @@ pub fn send_desktop_notification(summary: &str, body: &str) {
 #[cfg(not(target_os = "linux"))]
 pub fn send_desktop_notification(_summary: &str, _body: &str) {}
 
-pub fn open_url_or_path(target: &str) -> Result<(), String> {
+fn validate_open_target(target: &str) -> Result<&str, String> {
     let trimmed = target.trim();
-    if trimmed.is_empty() {
-        return Err("Empty target".into());
+    if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.chars().any(char::is_control) {
+        return Err("Invalid open target.".into());
     }
+    Ok(trimmed)
+}
+
+pub fn open_url_or_path(target: &str) -> Result<(), String> {
+    let trimmed = validate_open_target(target)?;
     #[cfg(target_os = "linux")]
     {
         for bin in ["/usr/bin/xdg-open", "/bin/xdg-open", "xdg-open"] {
@@ -571,5 +576,23 @@ mod tests {
         assert!(verify_downloaded_sha256(&file_path, &digest.to_ascii_uppercase()).is_ok());
         assert!(verify_downloaded_sha256(&file_path, &"0".repeat(64)).is_err());
         assert!(verify_downloaded_sha256(&file_path, "not-a-valid-sha256").is_err());
+    }
+
+    #[test]
+    fn validate_open_target_rejects_empty_leading_dash_and_control_chars() {
+        assert!(validate_open_target("").is_err());
+        assert!(validate_open_target("   ").is_err());
+        assert!(validate_open_target("--help").is_err());
+        assert!(validate_open_target("-f").is_err());
+        assert!(validate_open_target("https://example.com\nfoo").is_err());
+        assert!(validate_open_target("https://example.com\0bar").is_err());
+        assert_eq!(
+            validate_open_target(" https://github.com ").unwrap(),
+            "https://github.com"
+        );
+        assert_eq!(
+            validate_open_target("/tmp/report.html").unwrap(),
+            "/tmp/report.html"
+        );
     }
 }
