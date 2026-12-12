@@ -141,8 +141,7 @@ pub fn is_usable_smart_snapshot(snap: &Value) -> bool {
         .get("nvme_smart_health_information_log")
         .is_some_and(Value::is_object);
     let has_status = snap.pointer("/smart_status/passed").is_some();
-    (exit & 7 == 0 && (has_model || has_ata || has_nvme || has_status))
-        || (has_model && (has_ata || has_nvme))
+    (exit & 7 == 0 && (has_ata || has_nvme || has_status)) || (has_model && (has_ata || has_nvme))
 }
 
 /// Determines whether `probe_usb_bridge_with_store` should try ordered `-d` bridge types after

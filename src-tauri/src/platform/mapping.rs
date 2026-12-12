@@ -321,7 +321,12 @@ fn tier3_compatible(disk: &Disk, item: &Value) -> bool {
         }
     }
     if let Some(os_ser) = item["serial"].as_str().filter(|s| !s.trim().is_empty()) {
-        if !looks_like_synthesized_os_id(os_ser) && !serials_match(disk_serial, os_ser) {
+        if let Some(os_hex) = normalize_hex_id(os_ser) {
+            let d_ids = disk_unique_ids(disk);
+            if !d_ids.is_empty() && !d_ids.iter().any(|d| d == &os_hex) {
+                return false;
+            }
+        } else if !looks_like_synthesized_os_id(os_ser) && !serials_match(disk_serial, os_ser) {
             return false;
         }
     }
@@ -469,13 +474,31 @@ pub fn attach_volumes(disks: &mut [Disk], inventory: &Value) {
             if mappings[di].is_some() {
                 continue;
             }
+            let dtype = disks[di].device_type.to_ascii_lowercase();
+            if dtype.contains("megaraid")
+                || dtype.contains("cciss")
+                || dtype.contains("areca")
+                || dtype.contains("3ware")
+                || dtype.contains("aacraid")
+            {
+                continue;
+            }
             let d_dev = disks[di].device.trim();
             if d_dev.is_empty() {
                 continue;
             }
             let cands: Vec<usize> = (0..os.len())
                 .filter(|&oi| {
-                    !used_os[oi] && os[oi]["device_path"].as_str().is_some_and(|p| p == d_dev)
+                    if used_os[oi] || os[oi]["device_path"].as_str() != Some(d_dev) {
+                        return false;
+                    }
+                    let has_os_model = os[oi]["model"]
+                        .as_str()
+                        .is_some_and(|m| !m.trim().is_empty())
+                        || os[oi]["nvme_model"]
+                            .as_str()
+                            .is_some_and(|m| !m.trim().is_empty());
+                    !has_os_model || models_compatible(&disks[di], os[oi])
                 })
                 .collect();
             if cands.len() == 1 {

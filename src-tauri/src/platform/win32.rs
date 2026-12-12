@@ -292,22 +292,38 @@ fn query_write_cache(h: HANDLE) -> Value {
 }
 
 fn query_layout(h: HANDLE) -> Value {
-    let mut buf = vec![0u8; 16384];
+    let mut buf_len = 16384usize;
+    let mut buf = vec![0u8; buf_len];
     let mut ret = 0u32;
-    let ok = unsafe {
-        DeviceIoControl(
-            h,
-            IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
-            null(),
-            0,
-            buf.as_mut_ptr().cast(),
-            buf.len() as u32,
-            &mut ret,
-            null_mut(),
-        )
-    };
+    let mut ok = 0;
+    for _ in 0..3 {
+        buf.resize(buf_len, 0);
+        ret = 0;
+        ok = unsafe {
+            DeviceIoControl(
+                h,
+                IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
+                null(),
+                0,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut ret,
+                null_mut(),
+            )
+        };
+        if ok != 0 {
+            break;
+        }
+        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        if err == 122 && buf_len < 256 * 1024 {
+            buf_len *= 4;
+            continue;
+        }
+        break;
+    }
     let header_size = std::mem::offset_of!(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry);
-    if ok == 0 || (ret as usize) < header_size {
+    let ret_len = (ret as usize).min(buf.len());
+    if ok == 0 || ret_len < header_size {
         return Value::Null;
     }
     let style = u32::from_ne_bytes(buf[0..4].try_into().unwrap_or([0; 4]));
@@ -317,8 +333,13 @@ fn query_layout(h: HANDLE) -> Value {
     let mut misaligned_partitions: u64 = 0;
     let mut active_partitions: u64 = 0;
     for i in 0..count {
-        let off = header_size + i * entry_size;
-        if off + entry_size > ret as usize {
+        let Some(off) = i
+            .checked_mul(entry_size)
+            .and_then(|n| header_size.checked_add(n))
+        else {
+            break;
+        };
+        if off.checked_add(entry_size).is_none_or(|end| end > ret_len) {
             break;
         }
         let part: PARTITION_INFORMATION_EX =

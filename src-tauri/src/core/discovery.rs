@@ -76,6 +76,15 @@ fn is_same_physical_alias(a: &Disk, b: &Disk) -> bool {
     if a.id != b.id || !a.stable_identity || !b.stable_identity || a.device == b.device {
         return false;
     }
+    // Matching SMART counters alone cannot prove that two controllers are aliases.
+    if let (Some(left), Some(right)) = (
+        crate::nvme_ioctl::nvme_controller_stem(&a.device),
+        crate::nvme_ioctl::nvme_controller_stem(&b.device),
+    ) {
+        if left != right {
+            return false;
+        }
+    }
     if let (Some(af), Some(bf)) = (
         a.firmware
             .as_deref()
@@ -266,6 +275,35 @@ pub(super) fn append_missed_usb_targets(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn nvme_namespaces_do_not_collapse_or_depend_on_scan_order() {
+        let pair = |name: &str| {
+            let raw = json!({
+                "device": {"name": name, "protocol": "NVMe"},
+                "model_name": "Test model", "serial_number": "SYNTHETIC",
+                "power_on_time": {"hours": 10}, "power_cycle_count": 1
+            });
+            (crate::model::normalise(&raw), raw)
+        };
+        let first = pair("/dev/nvme0n1");
+        let second = pair("/dev/nvme0n2");
+        assert_eq!(first.0.id, pair("/dev/nvme0").0.id);
+        assert_ne!(first.0.id, second.0.id);
+        assert_eq!(second.0.id, pair("/dev/nvme3n2").0.id);
+        for (a, b) in [
+            (first.clone(), second.clone()),
+            (second.clone(), first.clone()),
+        ] {
+            let kept = deduplicate_live_aliases(vec![a, b]).unwrap();
+            assert_eq!(kept.len(), 2);
+            for (disk, raw) in kept {
+                assert_eq!(disk.id, crate::model::normalise(&raw).id);
+            }
+        }
+        assert!(deduplicate_live_aliases(vec![first, pair("/dev/nvme1n1")]).is_err());
+        assert!(deduplicate_live_aliases(vec![second.clone(), second]).is_err());
+    }
 
     #[test]
     fn parse_scan_devices_validates_paths_types_notes_and_deduplicates() {

@@ -116,11 +116,13 @@ pub fn parse_ata_smart_data(
             0,
         ]);
         let thresh = thresh_map.get(&id).copied().unwrap_or(0);
-        let when_failed = if thresh > 0 && thresh <= 253 && value <= thresh {
-            "now"
-        } else {
-            ""
-        };
+        let is_prefailure = (flags & 0x01) != 0;
+        let when_failed =
+            if is_prefailure && thresh > 0 && thresh <= 253 && value > 0 && value <= thresh {
+                "now"
+            } else {
+                ""
+            };
         attributes.push(AtaSmartAttribute {
             id,
             name: ata_attribute_name(id),
@@ -180,7 +182,19 @@ pub fn parse_ata_identify(buf: &[u8]) -> Option<AtaIdentifyInfo> {
     } else {
         le_u32(buf, 120).map(u64::from)
     };
-    let user_capacity_bytes = max_lba.filter(|&s| s > 0).and_then(|s| s.checked_mul(512));
+    let w106 = le_u16(buf, 212).unwrap_or(0);
+    let logical_sector_bytes =
+        if (w106 & (1 << 14)) != 0 && (w106 & (1 << 15)) == 0 && (w106 & (1 << 12)) != 0 {
+            le_u32(buf, 234)
+                .map(|words| u64::from(words).saturating_mul(2))
+                .filter(|&b| (512..=65_536).contains(&b) && b.is_power_of_two())
+                .unwrap_or(512)
+        } else {
+            512
+        };
+    let user_capacity_bytes = max_lba
+        .filter(|&s| s > 0)
+        .and_then(|s| s.checked_mul(logical_sector_bytes));
 
     let rotation_rate = match w217 {
         1 => Some(0),
@@ -410,6 +424,7 @@ pub fn build_ata_smart_snapshot(
         out["trim"] = json!({ "supported": id.trim_supported });
         if let Some(wwn) = &id.wwn_hex {
             out["wwn_hex"] = json!(wwn);
+            out["wwn"] = json!(wwn);
         }
     }
     out

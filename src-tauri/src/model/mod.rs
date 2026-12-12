@@ -30,13 +30,24 @@ pub fn normalise_with_mode(s: &Value, strict: bool) -> Disk {
     let serial = text(&s["serial_number"]);
     let stable = model.as_ref().is_some_and(|m| !m.trim().is_empty())
         && serial.as_ref().is_some_and(|m| !m.trim().is_empty());
-    let identity = if stable {
+    let protocol = text(&s["device"]["protocol"]);
+    let mut identity = if stable {
         format!("[{}, {}]", json!(model), json!(serial))
     } else {
         format!("[\"unknown\", {}]", s["device"]["name"])
     };
+    // Distinguish namespaces before alias detection and during live identity checks.
+    // Keep the original history key for namespace 1 and ignore controller renumbering.
+    if stable && protocol.as_deref() == Some("NVMe") {
+        let ns = s["device"]["name"].as_str().and_then(|device| {
+            let controller = crate::nvme_ioctl::nvme_controller_stem(device)?;
+            device[controller.len() + 1..].parse::<u32>().ok()
+        });
+        if let Some(ns) = ns.filter(|&n| n > 1) {
+            identity.push_str(&format!(":ns:{ns}"));
+        }
+    }
     let id = format!("{:x}", Sha256::digest(identity.as_bytes()))[..24].to_owned();
-    let protocol = text(&s["device"]["protocol"]);
     let kind = if protocol.as_deref() == Some("NVMe") {
         "NVMe SSD"
     } else if s["rotation_rate"] == 0 {

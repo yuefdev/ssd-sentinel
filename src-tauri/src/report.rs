@@ -32,6 +32,15 @@ pub fn mask_serial(serial: &str) -> String {
     format!("{head}{dots}{tail}")
 }
 
+fn redact_identifier(value: &mut Value) {
+    match value {
+        Value::String(s) => *s = mask_serial(s),
+        Value::Array(items) => items.iter_mut().for_each(redact_identifier),
+        Value::Null => {}
+        _ => *value = json!("[redacted]"),
+    }
+}
+
 pub fn redact_value(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -44,13 +53,16 @@ pub fn redact_value(value: &mut Value) {
                         | "serial_number"
                         | "api_key"
                         | "ai_api_key"
+                        | "wwn"
+                        | "wwn_hex"
+                        | "nvme_eui64"
+                        | "nvme_nguid"
+                        | "unique_ids"
+                        | "eui64"
+                        | "nguid"
                 ) {
-                    if let Some(s) = v.as_str() {
-                        if !s.is_empty() {
-                            *v = json!(mask_serial(s));
-                        }
-                    }
-                } else if k == "data_dir" {
+                    redact_identifier(v);
+                } else if matches!(k.as_str(), "data_dir" | "source_path" | "target_path") {
                     if v.as_str().is_some_and(|s| !s.is_empty()) {
                         *v = json!("[redacted]");
                     }
@@ -357,6 +369,20 @@ mod tests {
         assert_eq!(val["disks"][0]["serial"], "AB••••••••56");
         assert_eq!(val["disks"][0]["os_serial"], "XY••••••••21");
         assert_eq!(val["disks"][0]["nvme_serial"], "NV••••••••76");
+    }
+
+    #[test]
+    fn redact_hardware_ids_in_arrays_and_structured_smart_fields() {
+        let mut value = json!({
+            "nvme_eui64": ["SYNTHETIC123"],
+            "nvme_nguid": ["SYNTHETIC456"],
+            "wwn": {"id": 7777777},
+            "nvme_namespaces": [{"eui64": {"ext_id": 7777777}}]
+        });
+        redact_value(&mut value);
+        assert_eq!(value["nvme_eui64"][0], mask_serial("SYNTHETIC123"));
+        assert_eq!(value["nvme_nguid"][0], mask_serial("SYNTHETIC456"));
+        assert!(!value.to_string().contains("7777777"));
     }
 
     #[test]
