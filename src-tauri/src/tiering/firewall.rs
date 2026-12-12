@@ -53,7 +53,13 @@ pub(super) fn has_forbidden_components(path: &Path, is_dir_hint: Option<bool>) -
         return true;
     }
     let no_verbatim = trimmed.strip_prefix("\\\\?\\").unwrap_or(trimmed);
-    if no_verbatim.starts_with("\\\\") {
+    if trimmed.starts_with("//")
+        || no_verbatim.starts_with("\\\\")
+        || no_verbatim
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"unc\\") || p.eq_ignore_ascii_case(b"unc/"))
+    {
         return true;
     }
     let body = if no_verbatim.len() >= 2
@@ -196,6 +202,13 @@ mod tests {
     fn firewall_blocks_unc_traversal_linux_sys_and_internal_staging() {
         assert!(is_forbidden_path(Path::new("")));
         assert!(is_forbidden_path(Path::new("\\\\server\\share\\file.bin")));
+        assert!(is_forbidden_path(Path::new(
+            "\\\\?\\UNC\\server\\share\\file.bin"
+        )));
+        assert!(is_forbidden_path(Path::new(
+            "\\\\?\\unc\\server\\share\\file.bin"
+        )));
+        assert!(is_forbidden_path(Path::new("//server/share/file.bin")));
         assert!(is_forbidden_path(Path::new(
             "C:\\Games\\..\\Windows\\a.dll"
         )));
