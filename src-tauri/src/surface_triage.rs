@@ -117,10 +117,13 @@ impl LatencyBaseline {
 /// Per-disk "slow chunk" threshold for 1 MiB reads. Fixed until 256 samples exist, then
 /// a multiple of this disk's own median, so a USB HDD and an NVMe SSD are judged fairly.
 pub fn slow_threshold_ms(base: &LatencyBaseline, is_hdd: bool) -> f64 {
+    let fallback = if is_hdd { 80.0 } else { 30.0 };
     if base.count() < 256 {
-        return if is_hdd { 80.0 } else { 30.0 };
+        return fallback;
     }
-    let m = base.median().unwrap_or(1.0);
+    let Some(m) = base.median() else {
+        return fallback;
+    };
     if is_hdd {
         (m * 8.0).clamp(50.0, 150.0)
     } else {
@@ -570,5 +573,15 @@ mod tests {
         assert!(regions[0].dead_zone);
         assert_eq!(regions[0].kind, TargetKind::Unreadable);
         assert_eq!(regions[0].latency_ms, Some(120.5));
+    }
+
+    #[test]
+    fn slow_threshold_ms_falls_back_to_default_when_corrupted_baseline_lacks_median() {
+        let corrupted: LatencyBaseline =
+            serde_json::from_value(json!({ "buckets": vec![0u64; 32], "count": 500 }))
+                .expect("deserialize corrupted baseline");
+        assert_eq!(corrupted.median(), None);
+        assert_eq!(slow_threshold_ms(&corrupted, true), 80.0);
+        assert_eq!(slow_threshold_ms(&corrupted, false), 30.0);
     }
 }
