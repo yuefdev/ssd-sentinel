@@ -304,7 +304,9 @@ fn rollup_directory(dir: &Path, root: &Path, state: &mut ScanState) -> RollupInf
                 continue;
             }
             if let Ok(rel) = p.strip_prefix(root) {
-                if has_forbidden_components(rel, None) {
+                if has_forbidden_components(rel, None)
+                    || (root == Path::new("/") && has_forbidden_components(&p, None))
+                {
                     continue;
                 }
             }
@@ -470,7 +472,9 @@ pub fn analyze_volume_root(
             let Ok(rel) = item_path.strip_prefix(root) else {
                 return;
             };
-            if has_forbidden_components(rel, Some(is_dir)) {
+            if has_forbidden_components(rel, Some(is_dir))
+                || (root == Path::new("/") && has_forbidden_components(&item_path, Some(is_dir)))
+            {
                 return;
             }
             let rollup = if is_dir {

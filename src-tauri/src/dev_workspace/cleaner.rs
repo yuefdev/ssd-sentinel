@@ -20,13 +20,18 @@ fn normal_components_lower(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Accepts only manifest-paired rebuildable artifacts or allowlisted user-profile package caches.
-pub fn validate_cleanable_dev_path(
+fn validate_cleanable_dev_path_inner(
     path: &Path,
     forbidden: &dyn Fn(&Path) -> bool,
+    require_root_anchor: bool,
 ) -> Result<CleanKind, String> {
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err("Geçersiz temizlik yolu.".into());
+    }
+    if tiering::has_reparse_ancestor(path) {
+        return Err(
+            "Yalnız normal klasörler temizlenebilir (junction / sembolik bağ reddedildi).".into(),
+        );
     }
     let meta = std::fs::symlink_metadata(path).map_err(|_| "Temizlenecek klasör bulunamadı.")?;
     if !meta.is_dir() || meta_is_reparse(&meta) {
@@ -34,7 +39,8 @@ pub fn validate_cleanable_dev_path(
             "Yalnız normal klasörler temizlenebilir (junction / sembolik bağ reddedildi).".into(),
         );
     }
-    if forbidden(path) {
+    let canon = path.canonicalize().ok();
+    if forbidden(path) || canon.as_deref().is_some_and(forbidden) {
         return Err("Sistem veya yasaklı yol temizlik için reddedildi.".into());
     }
     if cow_fs::is_btrfs_subvolume_root(path) {
@@ -57,11 +63,13 @@ pub fn validate_cleanable_dev_path(
         }
         return Ok(CleanKind::ProjectArtifact);
     }
-    let comps = normal_components_lower(path);
+    let check_path = canon.as_deref().unwrap_or(path);
+    let comps = normal_components_lower(check_path);
     if CACHE_RULES.iter().filter(|r| r.can_clean).any(|r| {
         let user_profile_match = comps.len() >= r.rel.len() + 2 && {
             let users_idx = comps.len() - r.rel.len() - 2;
-            (comps[users_idx] == "users" || comps[users_idx] == "home")
+            (!require_root_anchor || users_idx == 0)
+                && (comps[users_idx] == "users" || comps[users_idx] == "home")
                 && comps[users_idx + 2..]
                     .iter()
                     .zip(r.rel)
@@ -69,14 +77,26 @@ pub fn validate_cleanable_dev_path(
         };
         let root_profile_match = comps.len() > r.rel.len() && {
             let root_idx = comps.len() - r.rel.len() - 1;
-            comps[root_idx] == "root"
+            (!require_root_anchor || root_idx == 0)
+                && comps[root_idx] == "root"
                 && comps[root_idx + 1..].iter().zip(r.rel).all(|(a, b)| a == b)
         };
         user_profile_match || root_profile_match
     }) {
+        if dir_has_protected_marker(path) {
+            return Err(".git veya .env içeren klasör temizlenemez.".into());
+        }
         return Ok(CleanKind::PackageCache);
     }
     Err("Bu klasör güvenli temizlik izin listesinde değil.".into())
+}
+
+/// Accepts only manifest-paired rebuildable artifacts or allowlisted user-profile package caches.
+pub fn validate_cleanable_dev_path(
+    path: &Path,
+    forbidden: &dyn Fn(&Path) -> bool,
+) -> Result<CleanKind, String> {
+    validate_cleanable_dev_path_inner(path, forbidden, false)
 }
 
 struct CleanStats {
@@ -87,6 +107,9 @@ struct CleanStats {
 
 fn clear_readonly(path: &Path) {
     if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta_is_reparse(&meta) {
+            return;
+        }
         let mut perms = meta.permissions();
         if perms.readonly() {
             #[allow(clippy::permissions_set_readonly_false)]
@@ -106,6 +129,10 @@ fn remove_tree(
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), String> {
     if depth > MAX_CLEAN_DEPTH {
+        stats.skipped += 1;
+        return Ok(());
+    }
+    if path_is_reparse(dir) {
         stats.skipped += 1;
         return Ok(());
     }
@@ -236,11 +263,13 @@ pub fn clean_dev_artifact_path(
     }))
 }
 
-/// Production wrapper that applies the real 25-entry system path firewall.
+/// Production wrapper that applies the real 25-entry system path firewall and root-anchored
+/// package-cache path validation.
 pub fn clean_dev_artifact_checked(
     path: &Path,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Value, String> {
+    validate_cleanable_dev_path_inner(path, &tiering::is_forbidden_path, true)?;
     clean_dev_artifact_path(path, cancel, on_progress, &tiering::is_forbidden_path)
 }
