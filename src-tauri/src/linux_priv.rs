@@ -428,7 +428,7 @@ fn resolve_smartctl_trusted() -> Result<PathBuf, String> {
     ];
     for c in candidates {
         let p = Path::new(c);
-        if p.is_file() {
+        if is_executable_file(p) {
             return Ok(p.to_path_buf());
         }
     }
@@ -993,4 +993,25 @@ pub fn run_helper_stdio() -> i32 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn is_executable_file_requires_mode_exec_bit() {
+        let dir = tempfile::tempdir().unwrap();
+        let non_exec = dir.path().join("smartctl_nonexec");
+        std::fs::write(&non_exec, b"dummy").unwrap();
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable_file(&non_exec));
+
+        let exec = dir.path().join("smartctl_exec");
+        std::fs::write(&exec, b"dummy").unwrap();
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable_file(&exec));
+        assert!(!is_executable_file(dir.path()));
+    }
 }
