@@ -1194,11 +1194,7 @@ impl Core {
             return Err(if self.is_en() {
                 format!("Read-Only Guard is active ({action} blocked). Unlock write protection from the top bar or Settings.")
             } else {
-                if self.is_en() {
-                    format!("Read-Only Guard is active ({action} blocked). Unlock write protection from the top bar or Settings.")
-                } else {
-                    format!("Salt-okunur koruma etkin ({action} engellendi). Yazma kilidini üst çubuktan veya Ayarlar'dan açın.")
-                }
+                format!("Salt-okunur koruma etkin ({action} engellendi). Yazma kilidini üst çubuktan veya Ayarlar'dan açın.")
             });
         }
         Ok(())
@@ -2557,5 +2553,34 @@ mod tests {
             .collect();
         assert!(err_tmps.is_empty());
         err_core.shutdown();
+    }
+
+    #[test]
+    fn require_write_unlocked_respects_language_and_guard_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new(Config {
+            smartctl: PathBuf::from("smartctl"),
+            data_dir: dir.path().to_path_buf(),
+            snapshot_dir: None,
+        })
+        .unwrap();
+
+        core.set_preferences(false, None, Some("en"), Some(true))
+            .unwrap();
+        let en_err = core.require_write_unlocked("benchmark").unwrap_err();
+        assert!(en_err.contains("Read-Only Guard"));
+        assert!(en_err.contains("benchmark"));
+
+        core.set_preferences(false, None, Some("tr"), Some(true))
+            .unwrap();
+        let tr_err = core.require_write_unlocked("benchmark").unwrap_err();
+        assert!(tr_err.contains("Salt-okunur"));
+        assert!(tr_err.contains("benchmark"));
+
+        core.set_preferences(false, None, Some("en"), Some(false))
+            .unwrap();
+        assert!(core.require_write_unlocked("benchmark").is_ok());
+
+        core.shutdown();
     }
 }
