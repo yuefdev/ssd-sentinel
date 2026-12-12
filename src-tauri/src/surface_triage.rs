@@ -187,8 +187,7 @@ pub fn plan_regions(
 ) -> (Vec<Region>, usize) {
     let cluster = cluster.max(512);
     let vol_end = vol_start.saturating_add(vol_len);
-    let zones = dead_zones(targets);
-    let mut spans: Vec<(u64, u64, TargetKind, bool, Option<f64>)> = Vec::new();
+    let mut in_vol: Vec<Target> = Vec::new();
     let mut outside = 0usize;
     for t in targets {
         let end = t.offset.saturating_add(t.len.max(1));
@@ -196,28 +195,35 @@ pub fn plan_regions(
             outside += 1;
             continue;
         }
-        let in_zone = zones.iter().any(|(s, e)| t.offset < *e && end > *s);
-        if !in_zone {
-            spans.push((
-                t.offset.max(vol_start),
-                end.min(vol_end),
-                t.kind,
-                false,
-                t.latency_ms.filter(|v| v.is_finite()),
-            ));
+        let clipped_start = t.offset.max(vol_start);
+        let clipped_end = end.min(vol_end);
+        in_vol.push(Target {
+            offset: clipped_start,
+            len: clipped_end.saturating_sub(clipped_start).max(1),
+            kind: t.kind,
+            latency_ms: t.latency_ms.filter(|v| v.is_finite()),
+        });
+    }
+    let zones = dead_zones(&in_vol);
+    let mut spans: Vec<(u64, u64, TargetKind, bool, Option<f64>)> = Vec::new();
+    for t in &in_vol {
+        let end = t.offset.saturating_add(t.len.max(1));
+        let fully_covered = zones.iter().any(|(s, e)| t.offset >= *s && end <= *e);
+        if !fully_covered {
+            spans.push((t.offset, end, t.kind, false, t.latency_ms));
         }
     }
     for (s, e) in &zones {
         if *e <= vol_start || *s >= vol_end {
             continue;
         }
-        let worst = targets
+        let worst = in_vol
             .iter()
             .filter(|t| t.offset < *e && t.offset.saturating_add(t.len.max(1)) > *s)
             .map(|t| t.kind)
             .max()
             .unwrap_or(TargetKind::WeakSector);
-        let lat = targets
+        let lat = in_vol
             .iter()
             .filter(|t| t.offset < *e && t.offset.saturating_add(t.len.max(1)) > *s)
             .filter_map(|t| t.latency_ms.filter(|v| v.is_finite()))
@@ -583,5 +589,38 @@ mod tests {
         assert_eq!(corrupted.median(), None);
         assert_eq!(slow_threshold_ms(&corrupted, true), 80.0);
         assert_eq!(slow_threshold_ms(&corrupted, false), 30.0);
+    }
+
+    #[test]
+    fn plan_regions_does_not_bleed_dead_zone_across_partition_boundary() {
+        let vol_start = 200 * MIB;
+        let targets = vec![
+            t(vol_start - 512 * 1024, TargetKind::Unreadable),
+            t(vol_start - 256 * 1024, TargetKind::Unreadable),
+            t(vol_start - 4096, TargetKind::Unreadable),
+        ];
+        let (regions, outside) = plan_regions(&targets, vol_start, 100 * MIB, 4096);
+        assert_eq!(outside, 3);
+        assert!(regions.is_empty());
+    }
+
+    #[test]
+    fn plan_regions_preserves_partially_overlapping_slow_area() {
+        let vol_start = 0;
+        let targets = vec![
+            t(100 * MIB, TargetKind::Unreadable),
+            t(101 * MIB, TargetKind::Unreadable),
+            t(102 * MIB, TargetKind::Unreadable),
+            Target {
+                offset: 98 * MIB,
+                len: 2 * MIB,
+                kind: TargetKind::SlowArea,
+                latency_ms: Some(95.0),
+            },
+        ];
+        let (regions, outside) = plan_regions(&targets, vol_start, 200 * MIB, 4096);
+        assert_eq!(outside, 0);
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].phys_offset, 98 * MIB);
     }
 }
