@@ -771,8 +771,11 @@ pub fn inventory(cancel: &AtomicBool) -> Result<Value, String> {
                     let p_bytes = read_u64(&sp.join("size")).unwrap_or(0).saturating_mul(512);
                     allocated_bytes = allocated_bytes.saturating_add(p_bytes);
                     let start_bytes = read_u64(&sp.join("start")).unwrap_or(0).saturating_mul(512);
-                    let align_off = read_u64(&sp.join("alignment_offset")).unwrap_or(0);
-                    if !(start_bytes + align_off).is_multiple_of(4096) {
+                    let align_off = fs::read_to_string(sp.join("alignment_offset"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<i64>().ok())
+                        .unwrap_or(0);
+                    if align_off != 0 || !start_bytes.is_multiple_of(4096) {
                         misaligned += 1;
                     }
                 }
@@ -1043,7 +1046,14 @@ pub fn fiemap_extents(path: &Path) -> Option<Vec<(u64, u64)>> {
                     buf[off..off + ext_size].as_ptr().cast::<FiemapExtentRaw>(),
                 )
             };
-            all.push((ext.fe_physical, ext.fe_length));
+            const FIEMAP_EXTENT_NON_PHYSICAL: u32 = 0x0000_0002 // UNKNOWN
+                | 0x0000_0004 // DELALLOC
+                | 0x0000_0008 // ENCODED
+                | 0x0000_0200 // DATA_INLINE
+                | 0x0000_0400; // DATA_TAIL
+            if ext.fe_flags & FIEMAP_EXTENT_NON_PHYSICAL == 0 && ext.fe_length > 0 {
+                all.push((ext.fe_physical, ext.fe_length));
+            }
             next_start = ext.fe_logical.saturating_add(ext.fe_length);
             if ext.fe_flags & FIEMAP_EXTENT_LAST != 0 {
                 last = true;
@@ -1061,6 +1071,13 @@ pub fn fiemap_extents(path: &Path) -> Option<Vec<(u64, u64)>> {
 pub fn volume_disk_span(device_path: &str) -> Option<(u64, u64)> {
     let canonical = fs::canonicalize(device_path).ok()?;
     let name = canonical.file_name()?.to_string_lossy().into_owned();
+    if name.starts_with("dm-")
+        || name.starts_with("md")
+        || name.starts_with("loop")
+        || name.starts_with("zram")
+    {
+        return None;
+    }
     let class_dir = Path::new("/sys/class/block").join(&name);
     let start_sectors = read_u64(&class_dir.join("start")).unwrap_or(0);
     let size_sectors = read_u64(&class_dir.join("size"))?;
@@ -1145,7 +1162,7 @@ pub fn query_native_smart_for_disk(
         serial: disk.serial.clone(),
         firmware: disk.firmware.clone(),
         disk_bytes: disk.metrics["capacity_bytes"].as_u64(),
-        rotational: disk.rotation_rate,
+        rotational: disk.rotation_rate.map(|r| u64::from(r > 0)),
         bus_type,
     };
     let kind = (!disk.device_type.is_empty()).then_some(disk.device_type.as_str());

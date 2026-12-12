@@ -29,8 +29,8 @@ fn sata_ssd_wear_indicator(rows: &[Value]) -> Option<(u64, &str, u32)> {
         needles.iter().any(|k| name.contains(k))
     };
     for (id, needles) in [
-        (177u64, &[][..]),
-        (233u64, &[][..]),
+        (177u64, &["wear", "life", "remain"][..]),
+        (233u64, &["wear", "life", "remain", "media"][..]),
         (202u64, &["life", "percent", "wear"][..]),
         (231u64, &["life", "wear", "remain"][..]),
         (169u64, &["life", "wear", "erase"][..]),
@@ -71,7 +71,7 @@ pub fn health_with_mode(s: &Value, strict: bool) -> Health {
             "SMART okuması eksik. Yönetici erişimini ve aygıt bağlantısını kontrol edin.".into();
         return h;
     }
-    if s.pointer("/smart_status/passed") == Some(&json!(false)) {
+    if exit & (8 | 16) != 0 || s.pointer("/smart_status/passed") == Some(&json!(false)) {
         h.status = "critical".into();
         return h;
     }
@@ -106,8 +106,12 @@ pub fn health_with_mode(s: &Value, strict: bool) -> Health {
         if unsigned(&log["media_errors"]).is_none() {
             return h;
         }
-        h.percent = Some(100u64.saturating_sub(used) as u32);
-        h.status = if unsigned(&log["media_errors"]).is_some_and(|v| v != "0")
+        let rem_pct = 100u64.saturating_sub(used) as u32;
+        h.percent = Some(rem_pct);
+        h.status = if rem_pct == 0 {
+            "critical"
+        } else if rem_pct <= 20
+            || unsigned(&log["media_errors"]).is_some_and(|v| v != "0")
             || unsigned(&log["num_err_log_entries"]).is_some_and(|v| v != "0")
         {
             "warning"
@@ -165,11 +169,15 @@ pub fn health_with_mode(s: &Value, strict: bool) -> Health {
         let mut numerator = 100u128;
         let mut s_count: u64 = 0;
         for (id, weight, cap) in coeffs {
-            let Some(row) = find_unique_attr(rows, id) else {
-                return h;
-            };
-            let Some(low) = low16_raw(row) else {
-                return h;
+            let low = match find_unique_attr(rows, id) {
+                Some(row) => {
+                    let Some(v) = low16_raw(row) else {
+                        return h;
+                    };
+                    v
+                }
+                None if id == 196 => 0,
+                None => return h,
             };
             if id == 5 || id == 198 || (strict && id == 197) {
                 s_count = s_count.saturating_add(u64::from(low));

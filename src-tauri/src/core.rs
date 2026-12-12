@@ -195,17 +195,54 @@ pub fn deduplicate_live_aliases(pairs: Vec<(Disk, Value)>) -> Result<Vec<(Disk, 
     deduplicate_live_aliases_lang(pairs, false)
 }
 
+fn split_nvme_ns(dev: &str) -> Option<(&str, u32)> {
+    let leaf = dev.rsplit(['/', '\\']).next()?;
+    let rest = leaf.strip_prefix("nvme")?;
+    let (ctrl, ns) = rest.split_once('n')?;
+    if ctrl.is_empty()
+        || !ctrl.bytes().all(|b| b.is_ascii_digit())
+        || ns.is_empty()
+        || !ns.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((ctrl, ns.parse().ok()?))
+}
+
+fn is_same_nvme_controller_different_ns(dev_a: &str, dev_b: &str) -> bool {
+    matches!(
+        (split_nvme_ns(dev_a), split_nvme_ns(dev_b)),
+        (Some((c1, n1)), Some((c2, n2))) if c1 == c2 && n1 != n2
+    )
+}
+
 pub fn deduplicate_live_aliases_lang(
     pairs: Vec<(Disk, Value)>,
     en: bool,
 ) -> Result<Vec<(Disk, Value)>, String> {
     let mut kept: Vec<(Disk, Value)> = Vec::new();
-    for (disk, snapshot) in pairs {
+    for (mut disk, snapshot) in pairs {
         if let Some(idx) = kept.iter().position(|(existing, _)| existing.id == disk.id) {
             if is_same_physical_alias(&kept[idx].0, &disk) {
                 if alias_rank(&disk) > alias_rank(&kept[idx].0) {
                     kept[idx] = (disk, snapshot);
                 }
+            } else if disk.protocol.as_deref() == Some("NVMe")
+                && kept[idx].0.protocol.as_deref() == Some("NVMe")
+                && disk.firmware == kept[idx].0.firmware
+                && disk.model == kept[idx].0.model
+                && disk.device != kept[idx].0.device
+                && is_same_nvme_controller_different_ns(&kept[idx].0.device, &disk.device)
+            {
+                // Multi-namespace NVMe drives on the same controller share serial/model/firmware;
+                // disambiguate by device leaf (e.g. nvme0n1 vs nvme0n2).
+                let leaf = disk
+                    .device
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(&disk.device);
+                disk.id = format!("{}-{leaf}", disk.id);
+                kept.push((disk, snapshot));
             } else {
                 return Err(
                     crate::i18n::pick(en, "Tekrarlanan SMART disk kimliği bulundu; belirsiz ölçümler geçmişe yazılmadı.", "Duplicate SMART drive identity found; ambiguous measurements were not written to history.")
@@ -1646,22 +1683,32 @@ impl Core {
     ) -> Result<(String, Value), String> {
         let current = lock(&self.job).clone();
         if current["id"] == job_id {
-            let letter = current["letter"].as_str().unwrap_or("").to_owned();
+            let job_letter = current["letter"].as_str().unwrap_or("").to_owned();
             if let Some(item) = current["recovery_items"]
                 .as_array()
                 .and_then(|arr| arr.iter().find(|i| i["id"] == item_id))
             {
+                let letter = item["source_letter"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or(job_letter);
                 return Ok((letter, item.clone()));
             }
         }
         let saved = lock(&self.store).jobs("recovery", None)?;
         for job in saved.as_array().into_iter().flatten() {
             if job["id"] == job_id {
-                let letter = job["letter"].as_str().unwrap_or("").to_owned();
+                let job_letter = job["letter"].as_str().unwrap_or("").to_owned();
                 if let Some(item) = job["recovery_items"]
                     .as_array()
                     .and_then(|arr| arr.iter().find(|i| i["id"] == item_id))
                 {
+                    let letter = item["source_letter"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or(job_letter);
                     return Ok((letter, item.clone()));
                 }
             }

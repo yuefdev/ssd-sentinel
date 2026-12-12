@@ -133,10 +133,16 @@ impl Store {
             .map_err(err)?;
         }
         let cutoff = (Utc::now() - Duration::days(90)).to_rfc3339();
-        tx.execute("DELETE FROM samples WHERE time < ?", [&cutoff])
-            .map_err(err)?;
-        tx.execute("DELETE FROM events WHERE time < ?", [&cutoff])
-            .map_err(err)?;
+        tx.execute(
+            "DELETE FROM samples WHERE source = 'live' AND time < ?",
+            [&cutoff],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "DELETE FROM events WHERE source = 'live' AND time < ?",
+            [&cutoff],
+        )
+        .map_err(err)?;
         tx.commit().map_err(err)
     }
 

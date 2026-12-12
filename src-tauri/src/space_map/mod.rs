@@ -304,7 +304,8 @@ pub fn analyze_space(
     }
 
     let started = Instant::now();
-    let root_dev = dir_device_id(root, &root_meta);
+    let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root_dev = dir_device_id(&canon_root, &root_meta);
     let is_btrfs_fs = cow_fs::is_btrfs(root);
     let worker_count = options.workers.clamp(1, 16);
 
@@ -349,6 +350,25 @@ pub fn analyze_space(
 
                     let Some(task) = task else {
                         continue;
+                    };
+
+                    struct InFlightGuard<'a> {
+                        shared: &'a (Mutex<SharedWorkQueue>, Condvar),
+                        armed: bool,
+                    }
+                    impl Drop for InFlightGuard<'_> {
+                        fn drop(&mut self) {
+                            if self.armed {
+                                let (lock, cvar) = self.shared;
+                                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.in_flight = guard.in_flight.saturating_sub(1);
+                                cvar.notify_all();
+                            }
+                        }
+                    }
+                    let mut in_flight_guard = InFlightGuard {
+                        shared: shared_ref,
+                        armed: true,
                     };
 
                     let mut subdirs = Vec::new();
@@ -428,6 +448,7 @@ pub fn analyze_space(
                     let added = subdirs.len();
                     guard.queue.extend(subdirs);
                     guard.in_flight = guard.in_flight.saturating_sub(1).saturating_add(added);
+                    in_flight_guard.armed = false;
                     if guard.in_flight == 0 || added > 0 {
                         cvar.notify_all();
                     }

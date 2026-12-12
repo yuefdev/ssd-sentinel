@@ -44,13 +44,27 @@ pub fn redact_value(value: &mut Value) {
                         | "serial_number"
                         | "api_key"
                         | "ai_api_key"
+                        | "wwn"
+                        | "wwn_hex"
+                        | "nvme_eui64"
+                        | "nvme_nguid"
                 ) {
                     if let Some(s) = v.as_str() {
                         if !s.is_empty() {
                             *v = json!(mask_serial(s));
                         }
                     }
-                } else if k == "data_dir" {
+                } else if k == "unique_ids" {
+                    if let Some(arr) = v.as_array_mut() {
+                        for item in arr.iter_mut() {
+                            if let Some(s) = item.as_str() {
+                                if !s.is_empty() {
+                                    *item = json!(mask_serial(s));
+                                }
+                            }
+                        }
+                    }
+                } else if matches!(k.as_str(), "data_dir" | "source_path" | "target_path") {
                     if v.as_str().is_some_and(|s| !s.is_empty()) {
                         *v = json!("[redacted]");
                     }
