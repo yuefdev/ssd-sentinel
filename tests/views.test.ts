@@ -7,6 +7,7 @@ import {
   fmt,
   fmtBytes,
   fmtVolume,
+  jobProgress,
   optBtn,
   optRecordFor,
   options,
@@ -140,6 +141,14 @@ test("view helpers format volumes, badges, option buttons, and write guards", ()
   const d = sampleDisk();
   assert.equal(disabledReasonFor(d, st), "");
   assert.equal(writeDisabledReasonFor(d, { ...st, read_only_guard: true }).length > 0, true);
+
+  assert.equal(jobProgress(null), "");
+  const overPct = jobProgress({ status: 'running"><script>x</script>', progress: 145, phase: "ok" } as unknown as Job);
+  assert.ok(overPct.includes("<b>100%</b>"));
+  assert.ok(overPct.includes('value="100"'));
+  assert.ok(!overPct.includes("<script>x</script>"));
+  assert.ok(jobProgress({ status: "running", progress: -5, phase: "ok" } as Job).includes("<b>0%</b>"));
+  assert.ok(jobProgress({ status: "running", progress: Number.NaN, phase: "ok" } as Job).includes("<b>0%</b>"));
   setLang("tr");
 });
 
