@@ -89,10 +89,8 @@ struct MoveFileData {
 #[repr(C)]
 struct MarkHandleInfo {
     usn_source_info: u32,
-    _pad: u32,
     volume_handle: HANDLE,
     handle_info: u32,
-    _pad2: u32,
 }
 
 #[repr(C)]
@@ -207,11 +205,13 @@ fn volume_geometry(letter: &str) -> Result<(u32, u64, u64, u64), String> {
     let mut fc = 0u32;
     let mut tc = 0u32;
     let g_ok = unsafe { GetDiskFreeSpaceW(root_w.as_ptr(), &mut spc, &mut bps, &mut fc, &mut tc) };
-    let cluster_bytes = if g_ok != 0 && spc > 0 && bps > 0 {
-        u64::from(spc) * u64::from(bps)
-    } else {
-        4096
-    };
+    if g_ok == 0 || spc == 0 || bps == 0 {
+        return Err(format!(
+            "Failed to query cluster size for {letter}:\\ ({}).",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let cluster_bytes = u64::from(spc) * u64::from(bps);
     Ok((disk_num, start_off, len, cluster_bytes))
 }
 
@@ -235,6 +235,12 @@ fn seek_and_read(h: HANDLE, offset: u64, buf: &mut [u8]) -> Result<u32, String> 
     };
     if ok == 0 {
         return Err(format!("Okuma hatası: {}", std::io::Error::last_os_error()));
+    }
+    if read == 0 || (read as usize) < buf.len() {
+        return Err(format!(
+            "Short raw disk read ({read} of {} bytes).",
+            buf.len()
+        ));
     }
     Ok(read)
 }
@@ -261,45 +267,6 @@ fn seek_and_write(h: HANDLE, offset: u64, buf: &[u8]) -> Result<(), String> {
         return Err(format!("Yazma hatası: {}", std::io::Error::last_os_error()));
     }
     Ok(())
-}
-
-fn query_file_extents(h: HANDLE) -> Vec<(i64, i64, i64)> {
-    let start_vcn = 0i64;
-    let mut out = vec![0u8; 4096];
-    let mut ret = 0u32;
-    let ok = unsafe {
-        DeviceIoControl(
-            h,
-            FSCTL_GET_RETRIEVAL_POINTERS,
-            (&start_vcn as *const i64).cast(),
-            std::mem::size_of::<i64>() as u32,
-            out.as_mut_ptr().cast(),
-            out.len() as u32,
-            &mut ret,
-            null_mut(),
-        )
-    };
-    let hdr_sz = std::mem::size_of::<RetrievalHeader>();
-    let ext_sz = std::mem::size_of::<RetrievalExtent>();
-    if ok == 0 || (ret as usize) < hdr_sz {
-        return Vec::new();
-    }
-    let hdr: RetrievalHeader = unsafe { std::ptr::read_unaligned(out.as_ptr().cast()) };
-    let mut prev_vcn = hdr.starting_vcn;
-    let mut extents = Vec::new();
-    for i in 0..hdr.extent_count as usize {
-        let off = hdr_sz + i * ext_sz;
-        if off + ext_sz > ret as usize {
-            break;
-        }
-        let ext: RetrievalExtent = unsafe { std::ptr::read_unaligned(out[off..].as_ptr().cast()) };
-        let clusters = ext.next_vcn.saturating_sub(prev_vcn);
-        if ext.lcn >= 0 && clusters > 0 {
-            extents.push((prev_vcn, ext.lcn, clusters));
-        }
-        prev_vcn = ext.next_vcn;
-    }
-    extents
 }
 
 fn map_bad_lcns_to_files(
@@ -357,7 +324,7 @@ fn map_bad_lcns_to_files(
             let Ok(fh) = open_win_path(&p.to_string_lossy(), GENERIC_READ, OPEN_EXISTING, 0) else {
                 continue;
             };
-            for (_vcn, lcn, count) in query_file_extents(fh.0) {
+            for (_vcn, lcn, count) in file_extents_all(fh.0) {
                 if target_lcns
                     .iter()
                     .any(|&t| t >= lcn && t < lcn.saturating_add(count))
@@ -383,8 +350,8 @@ fn map_bad_lcns_to_files(
     found
 }
 
-/// (byte offset, latency if slow, error if unreadable)
-type ProbeHit = (u64, Option<f64>, Option<String>);
+/// (byte offset, span length in bytes, latency if slow, error if unreadable)
+type ProbeHit = (u64, u64, Option<f64>, Option<String>);
 
 /// Reads `[off, off+len)` sector by sector (4 KiB) to pinpoint the exact bad or slow LBAs
 /// inside a chunk that failed or stalled. Stops after 16 consecutive hard errors so a dead
@@ -411,12 +378,13 @@ fn probe_chunk_4k(
         match res {
             Err(err) => {
                 consecutive_errors += 1;
-                hits.push((pos, None, Some(err)));
+                hits.push((pos, 4096, None, Some(err)));
                 if consecutive_errors >= 16 {
                     let rest = off + len - pos - 4096;
                     if rest > 0 {
                         hits.push((
                             pos + 4096,
+                            rest,
                             None,
                             Some(format!(
                                 "Ardışık okuma hatası; kalan {} KiB okunamaz kabul edildi",
@@ -430,7 +398,7 @@ fn probe_chunk_4k(
             Ok(_) => {
                 consecutive_errors = 0;
                 if ms > SLOW_LBA_MS {
-                    hits.push((pos, Some(ms), None));
+                    hits.push((pos, 4096, Some(ms), None));
                 }
             }
         }
@@ -724,14 +692,14 @@ pub fn run_physical_scan(
                         latency_ms: (!failed).then_some(ms),
                     });
                 }
-                for (pos, lat, err) in hits {
+                for (pos, span_len, lat, err) in hits {
                     if err.is_some() {
-                        unreadable_bytes += 4096;
+                        unreadable_bytes = unreadable_bytes.saturating_add(span_len);
                     }
                     if targets.len() < surface_triage::MAX_TARGETS {
                         targets.push(Target {
                             offset: pos,
-                            len: 4096,
+                            len: span_len,
                             kind: if err.is_some() {
                                 TargetKind::Unreadable
                             } else {
@@ -745,7 +713,7 @@ pub fn run_physical_scan(
                     }
                     if bad_lbas.len() < 64 {
                         bad_lbas.push(json!({
-                            "lba": pos / 512,
+                            "lba": pos / sector,
                             "offset_bytes": pos,
                             "latency_ms": lat,
                             "error": err
@@ -800,6 +768,11 @@ pub fn run_physical_scan(
             }
         }
 
+        if let Err(e) = cancelled(core) {
+            persist_checkpoint(&boundary, &zones, &targets, &bad_lbas, &bad_byte_offsets);
+            return Err(e);
+        }
+
         let zone_mb_s = if zone_ms_total > 0.0 {
             Some((zone_read as f64 / 1e6) / (zone_ms_total / 1000.0))
         } else {
@@ -824,7 +797,7 @@ pub fn run_physical_scan(
                 "mb_s": zone_mb_s,
                 "offset_bytes": zone_start,
                 "bytes": zone_end - zone_start,
-                "file": format!("PhysicalDrive{disk_num} · LBA {}–{}", zone_start / 512, zone_end / 512),
+                "file": format!("PhysicalDrive{disk_num} · LBA {}–{}", zone_start / sector, zone_end / sector),
                 "error": first_error.map(|e| format!("{zone_errors} okunamayan parça · {e}")).or_else(|| (zone_slow > 0).then(|| format!("{zone_slow} yavaş parça (>{SLOW_LBA_MS:.0} ms)"))),
                 "slow_chunks": zone_slow,
                 "error_chunks": zone_errors
@@ -924,7 +897,7 @@ pub fn run_physical_scan(
     Ok(())
 }
 
-const FSCTL_LOOKUP_STREAM_FROM_CLUSTER: u32 = 0x0009_03F3;
+const FSCTL_LOOKUP_STREAM_FROM_CLUSTER: u32 = 0x0009_01FC;
 const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
 const SYNCHRONIZE: u32 = 0x0010_0000;
 const SHARE_DELETE: u32 = 0x0000_0004;
@@ -1127,7 +1100,7 @@ struct Owner {
 }
 
 /// Reverse map clusters to the files that own them (`FSCTL_LOOKUP_STREAM_FROM_CLUSTER`).
-fn lookup_cluster_owners(vol: HANDLE, lcns: &[u64]) -> Vec<Owner> {
+fn lookup_cluster_owners(vol: HANDLE, lcns: &[u64]) -> Result<Vec<Owner>, String> {
     let mut owners = Vec::new();
     for batch in lcns.chunks(256) {
         // u64 words keep the LARGE_INTEGER array 8-byte aligned for the kernel.
@@ -1135,6 +1108,8 @@ fn lookup_cluster_owners(vol: HANDLE, lcns: &[u64]) -> Vec<Owner> {
         input.push((batch.len() as u64) << 32);
         input.extend(batch.iter().copied());
         let mut out: Vec<u64> = vec![0; 32 * 1024];
+        let mut batch_ok = false;
+        let mut last_err = String::new();
         for _ in 0..3 {
             let mut ret = 0u32;
             let ok = unsafe {
@@ -1153,19 +1128,28 @@ fn lookup_cluster_owners(vol: HANDLE, lcns: &[u64]) -> Vec<Owner> {
                 unsafe { std::slice::from_raw_parts(out.as_ptr().cast(), out.len() * 8) };
             let rd = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
             if ok == 0 {
+                let err = std::io::Error::last_os_error();
                 let need = rd(8) as usize;
-                if std::io::Error::last_os_error().raw_os_error() == Some(ERROR_MORE_DATA)
+                if err.raw_os_error() == Some(ERROR_MORE_DATA)
                     && need > out.len() * 8
                     && need < 64 * 1024 * 1024
                 {
                     out = vec![0; need.div_ceil(8)];
                     continue;
                 }
+                last_err = format!("FSCTL_LOOKUP_STREAM_FROM_CLUSTER failed: {err}");
                 break;
             }
-            let ret = ret as usize;
+            batch_ok = true;
+            let ret = (ret as usize).min(bytes.len());
+            if ret < 12 {
+                break;
+            }
             let matches = rd(4) as usize;
             let mut pos = rd(0) as usize;
+            if pos == 0 {
+                break;
+            }
             for _ in 0..matches {
                 if pos + 24 > ret {
                     break;
@@ -1195,8 +1179,11 @@ fn lookup_cluster_owners(vol: HANDLE, lcns: &[u64]) -> Vec<Owner> {
             }
             break;
         }
+        if !batch_ok {
+            return Err(last_err);
+        }
     }
-    owners
+    Ok(owners)
 }
 
 enum MoveErr {
@@ -1336,8 +1323,14 @@ fn pin_region(
     if let Err(e) = seek_and_write(fh.0, 0, wbuf.as_slice()) {
         return fail(fh, e);
     }
-    unsafe {
-        FlushFileBuffers(fh.0);
+    if unsafe { FlushFileBuffers(fh.0) } == 0 {
+        return fail(
+            fh,
+            format!(
+                "FlushFileBuffers failed: {}",
+                std::io::Error::last_os_error()
+            ),
+        );
     }
     let mv = MoveFileData {
         file_handle: fh.0,
@@ -1365,19 +1358,19 @@ fn pin_region(
             format!("sektöre yazılamadı ({})", std::io::Error::last_os_error()),
         );
     }
-    if file_extents_all(fh.0).first().map(|e| e.1) != Some(lcn as i64) {
+    let extents = file_extents_all(fh.0);
+    let pinned_full = extents.len() == 1 && extents[0].1 == lcn as i64 && extents[0].2 >= n as i64;
+    if !pinned_full {
         return fail(fh, "küme hedefe yerleşmedi".into());
     }
     let keep = |fh: WinHandle| {
         let mh = MarkHandleInfo {
             usn_source_info: 0,
-            _pad: 0,
             volume_handle: vol,
             handle_info: MARK_HANDLE_PROTECT_CLUSTERS,
-            _pad2: 0,
         };
         let mut r = 0u32;
-        unsafe {
+        let _ = unsafe {
             DeviceIoControl(
                 fh.0,
                 FSCTL_MARK_HANDLE,
@@ -1387,8 +1380,8 @@ fn pin_region(
                 0,
                 &mut r,
                 null_mut(),
-            );
-        }
+            )
+        };
         drop(fh);
         mark_quarantine_attrs(&path);
         PinResult::Quarantined
@@ -1400,8 +1393,8 @@ fn pin_region(
     if seek_and_write(fh.0, 0, wbuf.as_slice()).is_err() {
         return keep(fh);
     }
-    unsafe {
-        FlushFileBuffers(fh.0);
+    if unsafe { FlushFileBuffers(fh.0) } == 0 {
+        return keep(fh);
     }
     let t = Instant::now();
     let read_ok = seek_and_read(fh.0, 0, rbuf.as_mut_slice()).is_ok();
@@ -1418,7 +1411,15 @@ fn pin_region(
 
 fn time_phys(h: HANDLE, off: u64, len: u64, buf: &mut AlignedBuf, sector: u64) -> Option<f64> {
     let off = off / sector * sector;
-    let len = len.clamp(sector, 1024 * 1024).div_ceil(sector) * sector;
+    let max_aligned = (buf.len as u64 / sector).saturating_mul(sector);
+    if max_aligned < sector {
+        return None;
+    }
+    let len = len
+        .clamp(sector, max_aligned)
+        .div_ceil(sector)
+        .saturating_mul(sector)
+        .min(max_aligned);
     let t = Instant::now();
     seek_and_read(h, off, &mut buf.as_mut_slice()[..len as usize])
         .ok()
@@ -1532,6 +1533,9 @@ pub fn run_targeted_repair(
     )?;
     let mut tbuf = AlignedBuf::alloc(1024 * 1024)?;
     let qdir = quarantine_dir(root);
+    if qdir.exists() && platform::reparse(&qdir) {
+        return Err("Quarantine folder is a reparse point; operation refused.".into());
+    }
     if is_hdd && total > 0 {
         std::fs::create_dir_all(&qdir).map_err(|e| e.to_string())?;
         mark_hidden_system(&qdir);
@@ -1540,10 +1544,7 @@ pub fn run_targeted_repair(
         .iter()
         .map(|r| (r.lcn, r.lcn + r.clusters))
         .collect();
-    let allowance = targets
-        .iter()
-        .filter(|t| t.kind == TargetKind::Unreadable)
-        .count() as u64;
+    let mut attempted_unreadable = 0u64;
     let mut hint = 0u64;
     let mut last_smart = Instant::now();
     let mut thermal_pauses = 0u64;
@@ -1558,8 +1559,17 @@ pub fn run_targeted_repair(
     for (i, r) in regions.iter().enumerate() {
         cancelled(core)?;
         if last_smart.elapsed() >= Duration::from_secs(60) {
-            check_thermal_and_cascade(core, &mapped, &baseline, allowance, &mut thermal_pauses)?;
+            check_thermal_and_cascade(
+                core,
+                &mapped,
+                &baseline,
+                attempted_unreadable,
+                &mut thermal_pauses,
+            )?;
             last_smart = Instant::now();
+        }
+        if r.kind == TargetKind::Unreadable {
+            attempted_unreadable = attempted_unreadable.saturating_add(1);
         }
         let action = surface_triage::decide(r, is_hdd, isolate_mode);
         phase_bi(
@@ -1567,14 +1577,14 @@ pub fn run_targeted_repair(
             &format!(
                 "2/4 · Hedef {}/{total} · LBA {} · {} {}",
                 i + 1,
-                r.phys_offset / 512,
+                r.phys_offset / sector,
                 r.kind.label_for(false),
                 action_label(action, false)
             ),
             &format!(
                 "2/4 · Target {}/{total} · LBA {} · {} {}",
                 i + 1,
-                r.phys_offset / 512,
+                r.phys_offset / sector,
                 r.kind.label_for(true),
                 action_label(action, true)
             ),
@@ -1583,22 +1593,34 @@ pub fn run_targeted_repair(
         let before_ms = time_phys(phys.0, r.phys_offset, span, &mut tbuf, sector);
 
         // 1) Move user data off the damaged clusters (never rewritten in place).
-        let used: Vec<u64> = cluster_allocation(vol_rw.0, r.lcn, r.clusters)
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-            .filter(|(_, u)| **u)
-            .map(|(k, _)| r.lcn + k as u64)
-            .collect();
-        let mut groups: std::collections::BTreeMap<String, (u32, Vec<u64>)> = Default::default();
-        for o in lookup_cluster_owners(vol_rw.0, &used) {
-            let e = groups.entry(o.path).or_insert((o.flags, Vec::new()));
-            e.0 |= o.flags;
-            e.1.push(o.lcn);
-        }
         let (mut moved, mut lost, mut system, mut blocked) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut new_lcn = None;
+        let used: Vec<u64> = match cluster_allocation(vol_rw.0, r.lcn, r.clusters) {
+            Ok(alloc) => alloc
+                .iter()
+                .enumerate()
+                .filter(|(_, u)| **u)
+                .map(|(k, _)| r.lcn + k as u64)
+                .collect(),
+            Err(e) => {
+                blocked.push(e);
+                Vec::new()
+            }
+        };
+        let mut groups: std::collections::BTreeMap<String, (u32, Vec<u64>)> = Default::default();
+        if !used.is_empty() {
+            match lookup_cluster_owners(vol_rw.0, &used) {
+                Ok(owners) => {
+                    for o in owners {
+                        let e = groups.entry(o.path).or_insert((o.flags, Vec::new()));
+                        e.0 |= o.flags;
+                        e.1.push(o.lcn);
+                    }
+                }
+                Err(e) => blocked.push(e),
+            }
+        }
         for (path, (flags, lcns)) in &groups {
             let shown = clean_stream_path(path);
             let movable = flags & 0xFF00_0000 == 0x0100_0000 && flags & 0x0F == 0;
@@ -1627,7 +1649,13 @@ pub fn run_targeted_repair(
         let mut region_fenced = 0u64;
         let mut region_dead = Vec::new();
         if is_hdd {
-            let alloc = cluster_allocation(vol_rw.0, r.lcn, r.clusters).unwrap_or_default();
+            let alloc = match cluster_allocation(vol_rw.0, r.lcn, r.clusters) {
+                Ok(a) => a,
+                Err(e) => {
+                    blocked.push(e);
+                    Vec::new()
+                }
+            };
             let max_pin_clusters = (16 * 1024 * 1024 / cluster.max(512)).max(1);
             let mut k = 0usize;
             while k < alloc.len() {
@@ -1689,13 +1717,13 @@ pub fn run_targeted_repair(
                 "Unrecoverable · isolated",
                 "warning",
             )
-        } else if !system.is_empty() && moved.is_empty() && region_healed == 0 {
+        } else if !system.is_empty() {
             (
                 "Sistem alanı · chkdsk /r önerilir",
                 "System area · chkdsk /r recommended",
                 "warning",
             )
-        } else if !blocked.is_empty() && moved.is_empty() && region_healed == 0 {
+        } else if !blocked.is_empty() {
             (
                 "Dosya kilitli · yeniden deneyin",
                 "File locked · try again",
@@ -1713,8 +1741,14 @@ pub fn run_targeted_repair(
                 "Free space · no action needed",
                 "ok",
             )
-        } else {
+        } else if region_healed > 0 {
             ("Onarıldı", "Healed", "ok")
+        } else {
+            (
+                "Dosya kilitli · yeniden deneyin",
+                "File locked · try again",
+                "warning",
+            )
         };
         let result = if en { result_en } else { result_tr };
         let probe_at = if is_hdd {
@@ -1726,7 +1760,7 @@ pub fn run_targeted_repair(
             after_probe.push((repairs.len(), at, span));
         }
         repairs.push(json!({
-            "lba": r.phys_offset / 512,
+            "lba": r.phys_offset / sector,
             "offset_bytes": r.phys_offset,
             "bytes": span,
             "kind": r.kind,
@@ -1752,7 +1786,7 @@ pub fn run_targeted_repair(
             "mb_s": null,
             "offset_bytes": r.phys_offset,
             "bytes": span,
-            "file": format!("LBA {} · {} · {result}", r.phys_offset / 512, r.kind.label_for(en)),
+            "file": format!("LBA {} · {} · {result}", r.phys_offset / sector, r.kind.label_for(en)),
             "error": if status == "bad" { json!(result) } else { Value::Null }
         });
         if i < BLOCKS {

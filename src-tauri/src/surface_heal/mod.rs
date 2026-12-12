@@ -219,6 +219,8 @@ mod tests {
             reallocated_5: 2,
             pending_197: 1,
             uncorrectable_198: 0,
+            nvme_media_errors: 0,
+            nvme_critical_warning: 0,
         };
         assert_eq!(
             evaluate_watchdog(
