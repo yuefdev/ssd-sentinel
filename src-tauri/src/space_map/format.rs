@@ -23,7 +23,8 @@ pub fn normalize_category_filter(raw: &str) -> Result<String, String> {
 }
 
 pub fn classify_extension(ext: &str) -> &'static str {
-    match ext {
+    let norm = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    match norm.as_str() {
         "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "c" | "cc" | "cpp"
         | "cxx" | "h" | "hpp" | "java" | "kt" | "cs" | "rb" | "php" | "swift" | "sh" | "bash"
         | "ps1" | "psm1" | "sql" | "json" | "toml" | "yaml" | "yml" | "xml" | "html" | "htm"
@@ -125,7 +126,11 @@ mod tests {
         assert_eq!(classify_extension("pdf"), "documents");
         assert_eq!(classify_extension("parquet"), "databases_models");
         assert_eq!(classify_extension("exe"), "binaries_packages");
-        assert_eq!(classify_extension("unknownext"), "other");
+        assert_eq!(classify_extension("binaries"), "other");
+        assert_eq!(classify_extension("RS"), "source_code");
+        assert_eq!(classify_extension(".PDF"), "documents");
+        assert_eq!(classify_extension(" .Mp4 "), "media");
+        assert_eq!(classify_extension("VHDX"), "archives_images");
 
         assert_eq!(format_human_bytes(512), "512 B");
         assert_eq!(format_human_bytes(1024), "1.00 KiB");
