@@ -91,7 +91,7 @@ pub(super) fn has_forbidden_components(path: &Path, is_dir_hint: Option<bool>) -
     if is_dir_hint == Some(true) && normals.len() == 2 && normals[0] == "users" {
         return true;
     }
-    if raw.starts_with('/') {
+    if trimmed.starts_with('/') {
         let root_top = normals[0].as_str();
         if matches!(
             root_top,
@@ -203,6 +203,8 @@ mod tests {
             "D:\\foo.sentinel-moving\\x.mp4"
         )));
         assert!(is_forbidden_path(Path::new("/etc/passwd")));
+        assert!(is_forbidden_path(Path::new(" /etc/passwd")));
+        assert!(is_forbidden_path(Path::new("\t/var/lib/pacman/local")));
         assert!(is_forbidden_path(Path::new("/var/lib/pacman/local")));
         assert!(is_forbidden_path(Path::new("/home")));
         assert!(has_forbidden_components(
