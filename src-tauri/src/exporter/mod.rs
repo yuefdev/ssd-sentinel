@@ -117,6 +117,16 @@ fn handle_http_connection(mut stream: TcpStream, snapshot: &Arc<RwLock<ExporterS
             b"request header fields too large\n",
             false,
         );
+        // Closing a socket with unread request data can reset the connection on
+        // Windows before the peer receives the 431. Finish sending first, then
+        // discard only already buffered bytes, without waiting for more input.
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        if stream.set_nonblocking(true).is_ok() {
+            let _ = std::io::copy(
+                &mut stream.take(MAX_HTTP_HEADER_BYTES as u64),
+                &mut std::io::sink(),
+            );
+        }
         return;
     }
 
@@ -569,13 +579,14 @@ mod tests {
             "GET /{} HTTP/1.1\r\nHost: {addr}\r\n\r\n",
             "a".repeat(20_000)
         );
-        let _ = oversized.write_all(huge.as_bytes());
-        let _ = oversized.flush();
+        oversized.write_all(huge.as_bytes()).unwrap();
+        oversized.shutdown(std::net::Shutdown::Write).unwrap();
         let mut raw_resp = Vec::new();
-        let _ = oversized.read_to_end(&mut raw_resp);
+        oversized.read_to_end(&mut raw_resp).unwrap();
         let resp_text = String::from_utf8_lossy(&raw_resp);
         assert!(
-            resp_text.starts_with("HTTP/1.1 431 Request Header Fields Too Large"),
+            resp_text.starts_with("HTTP/1.1 431 Request Header Fields Too Large\r\n")
+                && resp_text.ends_with("\r\n\r\nrequest header fields too large\n"),
             "unexpected response: {resp_text:?}"
         );
 
