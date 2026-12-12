@@ -204,7 +204,7 @@ impl HardlinkTracker {
             .values()
             .filter(|e| e.seen_count >= e.total_nlink)
             .map(|e| e.byte_len)
-            .sum();
+            .fold(0u64, u64::saturating_add);
         tracked.saturating_add(self.untracked_bytes)
     }
 }
@@ -524,5 +524,25 @@ mod tests {
         assert_eq!(tracker.external_hardlink_inodes(true), 1);
         assert_eq!(tracker.reclaimable_bytes(false), 4096 + 2048);
         assert_eq!(tracker.reclaimable_bytes(true), 2048);
+    }
+
+    #[test]
+    fn hardlink_tracker_reclaimable_bytes_saturates_on_overflow() {
+        let mut tracker = HardlinkTracker::new();
+        tracker.record_links(
+            u64::MAX - 10,
+            FileLinkInfo {
+                identity: Some(InodeKey { dev: 1, ino: 1 }),
+                nlink: 1,
+            },
+        );
+        tracker.record_links(
+            100,
+            FileLinkInfo {
+                identity: Some(InodeKey { dev: 1, ino: 2 }),
+                nlink: 1,
+            },
+        );
+        assert_eq!(tracker.reclaimable_bytes(true), u64::MAX);
     }
 }
