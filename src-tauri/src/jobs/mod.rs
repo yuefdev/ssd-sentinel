@@ -826,6 +826,15 @@ fn benchmark(
     Ok(())
 }
 
+fn throughput_mb_s(bytes: u64, elapsed_ms: f64) -> f64 {
+    let safe_ms = if elapsed_ms.is_finite() && elapsed_ms > 0.0 {
+        elapsed_ms.max(0.001)
+    } else {
+        0.001
+    };
+    bytes as f64 / safe_ms / 1000.0
+}
+
 fn surface(
     core: &Core,
     request: &JobRequest,
@@ -947,7 +956,7 @@ fn surface(
             let elapsed = start.elapsed().as_secs_f64() * 1000.0;
             add_block(
                 core,
-                json!({"index":i,"status":classify(elapsed),"latency_ms":elapsed,"mb_s":bytes as f64/elapsed/1000.0,"offset_bytes":i as u64*bytes,"bytes":bytes,"file":core.t("Geçici doğrulama dosyası","Temporary verification file"),"error":null}),
+                json!({"index":i,"status":classify(elapsed),"latency_ms":elapsed,"mb_s":throughput_mb_s(bytes, elapsed),"offset_bytes":i as u64*bytes,"bytes":bytes,"file":core.t("Geçici doğrulama dosyası","Temporary verification file"),"error":null}),
                 bytes,
                 bytes,
             );
@@ -1017,7 +1026,7 @@ fn surface(
         } else {
             add_block(
                 core,
-                json!({"index":index,"status":classify(ms),"latency_ms":ms,"mb_s":sample.bytes as f64/ms/1000.0,"offset_bytes":sample.offset,"bytes":sample.bytes,"file":rel,"error":null}),
+                json!({"index":index,"status":classify(ms),"latency_ms":ms,"mb_s":throughput_mb_s(sample.bytes as u64, ms),"offset_bytes":sample.offset,"bytes":sample.bytes,"file":rel,"error":null}),
                 sample.bytes as u64,
                 0,
             );
@@ -1356,5 +1365,13 @@ mod tests {
         assert!(validate_options("benchmark", &bench).is_ok());
         bench["row"] = json!("NON_EXISTENT_ROW");
         assert!(validate_options("benchmark", &bench).is_err());
+    }
+
+    #[test]
+    fn throughput_mb_s_avoids_infinity_on_zero_or_non_finite_elapsed() {
+        let zero = throughput_mb_s(1_048_576, 0.0);
+        assert!(zero.is_finite() && zero > 0.0);
+        assert!(!throughput_mb_s(1_048_576, f64::NAN).is_nan());
+        assert_eq!(throughput_mb_s(1_000_000, 10.0), 100.0);
     }
 }
