@@ -817,7 +817,8 @@ export function ntfs8dot3Label(
 }
 
 export function devEnvSnippet(targetLetter: string): string {
-  const clean = (targetLetter || "D").trim().replace(/:+$/, "").toUpperCase() || "D";
+  const m = (targetLetter || "D").trim().match(/^([A-Za-z])(?:[:\\/]*)$/);
+  const clean = m ? m[1].toUpperCase() : "D";
   const root = `${clean}:\\DevCaches`;
   return [
     `[Environment]::SetEnvironmentVariable("CARGO_HOME", "${root}\\cargo", "User")`,

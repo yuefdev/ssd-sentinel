@@ -679,6 +679,10 @@ test("dev workspace helpers format stacks, cache kinds, 8.3 status, env snippet,
   const snippet = devEnvSnippet("e:");
   assert.match(snippet, /E:\\DevCaches\\cargo/);
   assert.match(snippet, /OLLAMA_MODELS/);
+  assert.match(devEnvSnippet("D:\\"), /D:\\DevCaches\\cargo/);
+  assert.doesNotMatch(devEnvSnippet("D:\\"), /\\\\DevCaches|:\\:/);
+  assert.match(devEnvSnippet('D"; calc'), /D:\\DevCaches\\cargo/);
+  assert.doesNotMatch(devEnvSnippet('D"; calc'), /calc/);
 
   const devRows = [
     {
