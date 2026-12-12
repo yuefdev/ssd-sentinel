@@ -140,18 +140,22 @@ pub fn dead_zones(targets: &[Target]) -> Vec<(u64, u64)> {
     let mut i = 0;
     while i < hits.len() {
         let mut j = i;
-        while j + 1 < hits.len()
-            && hits[j + 1]
-                .offset
-                .saturating_sub(hits[j].offset + hits[j].len)
-                <= DEAD_ZONE_GAP
-            && hits[j + 1].offset + hits[j + 1].len - hits[i].offset <= DEAD_ZONE_MAX
-        {
-            j += 1;
+        let mut max_end = hits[i].offset.saturating_add(hits[i].len);
+        while j + 1 < hits.len() {
+            let next_end = hits[j + 1].offset.saturating_add(hits[j + 1].len);
+            let candidate_end = max_end.max(next_end);
+            if hits[j + 1].offset.saturating_sub(max_end) <= DEAD_ZONE_GAP
+                && candidate_end.saturating_sub(hits[i].offset) <= DEAD_ZONE_MAX
+            {
+                j += 1;
+                max_end = candidate_end;
+            } else {
+                break;
+            }
         }
         if j + 1 - i >= DEAD_ZONE_MIN_HITS {
             let start = hits[i].offset.saturating_sub(DEAD_ZONE_MARGIN);
-            let end = hits[j].offset + hits[j].len + DEAD_ZONE_MARGIN;
+            let end = max_end.saturating_add(DEAD_ZONE_MARGIN);
             zones.push((start, end));
         }
         i = j + 1;
@@ -481,5 +485,56 @@ mod tests {
         // SlowArea alone never creates an HDD dead zone.
         let slow_cluster: Vec<_> = (0..5).map(|i| t(i * MIB, TargetKind::SlowArea)).collect();
         assert!(dead_zones(&slow_cluster).is_empty());
+    }
+
+    #[test]
+    fn dead_zones_tracks_wide_initial_hit_and_saturates_near_u64_max() {
+        let wide_and_contained = vec![
+            Target {
+                offset: 100 * MIB,
+                len: 20 * MIB,
+                kind: TargetKind::WeakSector,
+                latency_ms: None,
+            },
+            Target {
+                offset: 101 * MIB,
+                len: 4096,
+                kind: TargetKind::Unreadable,
+                latency_ms: None,
+            },
+            Target {
+                offset: 102 * MIB,
+                len: 4096,
+                kind: TargetKind::Unreadable,
+                latency_ms: None,
+            },
+        ];
+        let zones = dead_zones(&wide_and_contained);
+        assert_eq!(zones.len(), 1);
+        assert_eq!(zones[0], (99 * MIB, 121 * MIB));
+
+        let near_max = vec![
+            Target {
+                offset: u64::MAX - 10_000,
+                len: 1000,
+                kind: TargetKind::Unreadable,
+                latency_ms: None,
+            },
+            Target {
+                offset: u64::MAX - 8_000,
+                len: 1000,
+                kind: TargetKind::Unreadable,
+                latency_ms: None,
+            },
+            Target {
+                offset: u64::MAX - 500,
+                len: 1000,
+                kind: TargetKind::Unreadable,
+                latency_ms: None,
+            },
+        ];
+        let max_zones = dead_zones(&near_max);
+        assert_eq!(max_zones.len(), 1);
+        assert_eq!(max_zones[0].1, u64::MAX);
     }
 }
