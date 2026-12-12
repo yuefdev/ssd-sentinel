@@ -29,7 +29,7 @@ pub(super) fn process_bmp(data: &[u8], build_output: bool) -> (Option<Vec<u8>>, 
 
     let abs_height = bi_height.unsigned_abs();
     if dib_size < 40
-        || bf_off_bits < 14 + dib_size
+        || bf_off_bits < 14usize.saturating_add(dib_size)
         || bf_off_bits >= data.len()
         || !(1..=65_535).contains(&bi_width)
         || !(1..=65_535).contains(&abs_height)
@@ -153,7 +153,11 @@ pub(super) fn process_bmp(data: &[u8], build_output: bool) -> (Option<Vec<u8>>, 
     // RLE4 / RLE8 BMP
     if avail_pixels >= 2 {
         let expected_end = bf_off_bits.saturating_add(bi_size_image);
-        if bi_size_image > 0 && expected_end <= data.len() && (bf_size as usize) <= data.len() {
+        if bi_size_image > 0
+            && expected_end <= data.len()
+            && (bf_size as usize) >= expected_end
+            && (bf_size as usize) <= data.len()
+        {
             return (
                 if build_output {
                     Some(data[..expected_end].to_vec())
@@ -196,4 +200,34 @@ pub(super) fn process_bmp(data: &[u8], build_output: bool) -> (Option<Vec<u8>>, 
             "BMP piksel verisi eksik; açılamaz.",
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_bmp_repairs_rle_header_with_zero_bf_size() {
+        // Minimal 1x1 8bpp RLE8 BMP at offset 54 with 2 pixel bytes (`00 01`) and zeroed bfSize.
+        let mut bmp = vec![0u8; 56];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&0u32.to_le_bytes()); // corrupt bfSize = 0
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes()); // bfOffBits
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes()); // biSize
+        bmp[18..22].copy_from_slice(&1i32.to_le_bytes()); // biWidth
+        bmp[22..26].copy_from_slice(&1i32.to_le_bytes()); // biHeight
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+        bmp[28..30].copy_from_slice(&8u16.to_le_bytes()); // biBitCount
+        bmp[30..34].copy_from_slice(&1u32.to_le_bytes()); // BI_RLE8
+        bmp[34..38].copy_from_slice(&2u32.to_le_bytes()); // biSizeImage = 2
+        bmp[54..56].copy_from_slice(&[0x01, 0x00]); // EOI pixel data
+
+        let (out, rep) = process_bmp(&bmp, true);
+        assert_eq!(rep.status, "repaired");
+        let repaired = out.expect("repaired output");
+        assert_eq!(
+            u32::from_le_bytes(repaired[2..6].try_into().unwrap()) as usize,
+            repaired.len()
+        );
+    }
 }
