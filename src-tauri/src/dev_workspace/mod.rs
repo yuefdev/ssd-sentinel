@@ -1291,7 +1291,20 @@ mod tests {
         let items = scan_wsl_vhdx_files(&[(f.clone(), "wsl_vhdx")], &letter);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].size_bytes, 64);
-        assert!(scan_wsl_vhdx_files(&[(f, "wsl_vhdx")], "Q").is_empty());
+        assert!(scan_wsl_vhdx_files(&[(f.clone(), "wsl_vhdx")], "Q").is_empty());
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                scan_wsl_vhdx_files(&[(f.clone(), "wsl_vhdx")], "/").len(),
+                1
+            );
+            let mount = tmp.path().to_string_lossy().into_owned();
+            assert_eq!(
+                scan_wsl_vhdx_files(&[(f.clone(), "wsl_vhdx")], &mount).len(),
+                1
+            );
+            assert!(scan_wsl_vhdx_files(&[(f, "wsl_vhdx")], "/nonexistent-mount").is_empty());
+        }
     }
 
     #[test]

@@ -5,22 +5,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn vhdx_drive_letter(path_str: &str) -> String {
+    drive_letter(path_str).unwrap_or_default()
+}
+
 fn vhdx_item(path: &Path, kind: &str) -> Option<WslVhdxItem> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta_is_reparse(&meta) {
         return None;
     }
     let path_str = path.to_string_lossy().into_owned();
-    let letter = drive_letter(&path_str).unwrap_or_else(|| {
-        path_str
-            .strip_prefix("\\\\?\\")
-            .unwrap_or(&path_str)
-            .chars()
-            .next()
-            .filter(|c| c.is_ascii_alphabetic())
-            .map(|c| c.to_ascii_uppercase().to_string())
-            .unwrap_or_default()
-    });
+    let letter = vhdx_drive_letter(&path_str);
     Some(WslVhdxItem {
         id: format!("vhdx-{}", sha16(&path_key(&path_str))),
         name: path
@@ -248,7 +243,11 @@ pub(super) fn scan_wsl_vhdx_files(
             let matches_vol = if letter.is_empty() {
                 true
             } else if letter.starts_with('/') {
-                item.drive_letter == letter
+                letter == "/"
+                    || item.path == letter
+                    || item
+                        .path
+                        .starts_with(&format!("{}/", letter.trim_end_matches('/')))
             } else {
                 item.drive_letter.eq_ignore_ascii_case(letter)
             };
@@ -314,4 +313,16 @@ pub fn validate_wsl_vhdx_path_with_roots(raw: &str, roots: &[PathBuf]) -> Result
 
 pub fn validate_wsl_vhdx_path(raw: &str) -> Result<PathBuf, String> {
     validate_wsl_vhdx_path_with_roots(raw, &wsl_vhdx_roots())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vhdx_drive_letter_drops_relative_paths() {
+        assert_eq!(vhdx_drive_letter("relative/ext4.vhdx"), "");
+        assert_eq!(vhdx_drive_letter("d:\\wsl\\ext4.vhdx"), "D");
+        assert_eq!(vhdx_drive_letter("\\\\?\\E:\\docker\\data.vhdx"), "E");
+    }
 }
