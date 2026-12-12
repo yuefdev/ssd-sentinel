@@ -326,12 +326,10 @@ fn restart_as_admin(app: tauri::AppHandle, core: State<'_, Arc<Core>>) -> Result
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut params = vec!["--elevated-relaunch".to_owned()];
         for arg in std::env::args().skip(1) {
-            if arg == "--elevated-relaunch" {
-                continue;
-            }
-            if arg.contains([' ', '\t', '"']) {
-                params.push(format!("\"{}\"", arg.replace('"', "\\\"")));
-            } else {
+            if matches!(
+                arg.as_str(),
+                "--portable" | "--minimized" | "--app-cache-minimized"
+            ) {
                 params.push(arg);
             }
         }
@@ -805,7 +803,12 @@ fn winhttp_fetch(
 }
 
 fn active_update_repo() -> Option<String> {
-    let runtime_repo = std::env::var("SSD_SENTINEL_UPDATE_REPO").ok();
+    let runtime_repo = std::env::var("SSD_SENTINEL_UPDATE_REPO").ok().filter(|v| {
+        let low = v.trim().to_ascii_lowercase();
+        // Only allow runtime env var to disable updates in release or elevated builds.
+        cfg!(debug_assertions) && !crate::platform::is_admin()
+            || matches!(low.as_str(), "none" | "off" | "disabled" | "false" | "0")
+    });
     resolve_update_repo(
         option_env!("SSD_SENTINEL_UPDATE_REPO"),
         runtime_repo.as_deref(),
@@ -1139,28 +1142,52 @@ async fn download_and_launch_update(
             )
         });
     }
-    if let Some(ref su) = sha256_url {
-        if !su.starts_with(&expected_prefix)
-            || su.chars().any(|c| c.is_control() || c.is_whitespace())
-            || su.contains("..")
-            || su.contains('\\')
-        {
-            return Err(t(
-                "SHA-256 doğrulama bağlantısı geçersiz.",
-                "The SHA-256 verification link is invalid.",
-            ));
-        }
+    let Some(surl) = sha256_url.filter(|s| !s.trim().is_empty()) else {
+        return Err(core
+            .t(
+                "SHA-256 doğrulama bağlantısı eksik; doğrulamasız kurulum engellendi.",
+                "The SHA-256 verification link is missing; unverified installation was blocked.",
+            )
+            .into());
+    };
+    if !surl.starts_with(&expected_prefix)
+        || surl.chars().any(|c| c.is_control() || c.is_whitespace())
+        || surl.contains("..")
+        || surl.contains('\\')
+    {
+        return Err(t(
+            "SHA-256 doğrulama bağlantısı geçersiz.",
+            "The SHA-256 verification link is invalid.",
+        ));
     }
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn_blocking(move || {
             use sha2::{Digest, Sha256};
             use std::io::Write;
+            use std::os::windows::fs::OpenOptionsExt;
             use std::ptr::{null, null_mut};
             use windows_sys::Win32::UI::Shell::ShellExecuteW;
             use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
             let ua = format!("SSD-Sentinel/{}", env!("CARGO_PKG_VERSION"));
+            let (s_status, s_bytes) = winhttp_fetch(&surl, None, &ua, 10000, 256 * 1024, 5)?;
+            if s_status != 200 {
+                return Err(if en {
+                    format!("SHA256SUMS.txt could not be downloaded (HTTP {s_status}).")
+                } else {
+                    format!("SHA256SUMS.txt indirilemedi (HTTP {s_status}).")
+                });
+            }
+            let manifest = String::from_utf8_lossy(&s_bytes);
+            let Some(expected) = parse_sha256_for_asset(&manifest, &asset_name) else {
+                return Err(if en {
+                    "No checksum for the downloaded package was found in SHA256SUMS.txt.".into()
+                } else {
+                    "SHA256SUMS.txt içinde kurulum dosyası özeti bulunamadı.".into()
+                });
+            };
+
             let (status, bytes) = winhttp_fetch(
                 &download_url,
                 None,
@@ -1184,51 +1211,52 @@ async fn download_and_launch_update(
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
+            if expected != actual_sha {
+                return Err(if en {
+                    "SHA-256 verification of the downloaded package failed; installation was aborted.".into()
+                } else {
+                    "İndirilen kurulum dosyasının SHA-256 doğrulaması başarısız; kurulum iptal edildi.".into()
+                });
+            }
+            let verified = true;
 
-            // Portable builds keep the downloaded package next to their data; installed builds use %TEMP%.
+            // Portable builds keep the verified package next to their data; installed builds use
+            // %SystemRoot%\Temp when elevated to prevent unprivileged staging tampering.
             let update_dir = if portable {
                 portable_updates_dir
+            } else if crate::platform::is_admin() {
+                let sys_root =
+                    std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+                let sys_temp = PathBuf::from(sys_root).join("Temp");
+                if sys_temp.is_dir() && !crate::platform::reparse(&sys_temp) {
+                    sys_temp.join("ssd-sentinel-update")
+                } else {
+                    std::env::temp_dir().join("ssd-sentinel-update")
+                }
             } else {
                 std::env::temp_dir().join("ssd-sentinel-update")
             };
             std::fs::create_dir_all(&update_dir).map_err(|e| e.to_string())?;
-            let dest = update_dir.join(&asset_name);
-            {
-                let mut file = std::fs::File::create(&dest).map_err(|e| e.to_string())?;
-                file.write_all(&bytes).map_err(|e| e.to_string())?;
-                file.sync_all().map_err(|e| e.to_string())?;
+            if crate::platform::reparse(&update_dir) {
+                return Err("Update staging directory is a reparse point; aborted.".into());
             }
-
-            let mut verified = false;
-            if let Some(surl) = sha256_url {
-                let (s_status, s_bytes) = winhttp_fetch(&surl, None, &ua, 10000, 256 * 1024, 5)?;
-                if s_status != 200 {
-                    let _ = std::fs::remove_file(&dest);
-                    return Err(if en {
-                        format!("SHA256SUMS.txt could not be downloaded (HTTP {s_status}).")
-                    } else {
-                        format!("SHA256SUMS.txt indirilemedi (HTTP {s_status}).")
-                    });
-                }
-                let manifest = String::from_utf8_lossy(&s_bytes);
-                let Some(expected) = parse_sha256_for_asset(&manifest, &asset_name) else {
-                    let _ = std::fs::remove_file(&dest);
-                    return Err(if en {
-                        "No checksum for the downloaded package was found in SHA256SUMS.txt.".into()
-                    } else {
-                        "SHA256SUMS.txt içinde kurulum dosyası özeti bulunamadı.".into()
-                    });
-                };
-                if expected != actual_sha {
-                    let _ = std::fs::remove_file(&dest);
-                    return Err(if en {
-                        "SHA-256 verification of the downloaded package failed; it was deleted for safety.".into()
-                    } else {
-                        "İndirilen kurulum dosyasının SHA-256 doğrulaması başarısız; güvenlik için silindi.".into()
-                    });
-                }
-                verified = true;
-            }
+            let staged_name = format!("{}-{asset_name}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+            let dest = update_dir.join(&staged_name);
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .share_mode(1) // FILE_SHARE_READ
+                .open(&dest)
+                .map_err(|e| e.to_string())?;
+            file.write_all(&bytes).map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+            drop(file);
+            // Hold a read-only share handle across ShellExecuteW to prevent post-verification swaps.
+            let _read_lock = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&dest)
+                .ok();
 
             let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
             let op_w = wide("open");
@@ -1347,7 +1375,23 @@ async fn restore_recovered_item(
             )
             .into());
     }
-    let default_name = item["name"].as_str().unwrap_or("recovered.bin").to_owned();
+    let raw_name = item["name"].as_str().unwrap_or("recovered.bin");
+    let base = std::path::Path::new(raw_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("recovered.bin");
+    let cleaned: String = base
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    let default_name = if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "recovered.bin".to_owned()
+    } else {
+        trimmed.chars().take(120).collect()
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let selected = app
             .dialog()
@@ -1665,6 +1709,9 @@ pub fn run() {
             let resource_dir = app.path().resource_dir().ok();
             let dev_fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../tools/smartmontools/bin/smartctl.exe");
+            if explicit_smartctl.is_some() && crate::platform::is_admin() {
+                explicit_smartctl = None;
+            }
             let smartctl = crate::paths::resolve_smartctl(
                 explicit_smartctl,
                 resource_dir.as_deref(),

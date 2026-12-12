@@ -146,11 +146,11 @@ pub fn is_elevated() -> bool {
 }
 
 pub fn has_direct_device_access(device: &str) -> bool {
-    if is_root() {
-        return true;
-    }
     if !is_valid_block_dev_path(device) {
         return false;
+    }
+    if is_root() {
+        return true;
     }
     OpenOptions::new().read(true).open(device).is_ok()
 }
@@ -575,7 +575,7 @@ pub fn read_raw_device_chunk(
     if !is_valid_block_dev_path(device) {
         return Err("Geçersiz blok aygıt yolu.".into());
     }
-    let raw_offset = libc::off_t::try_from(offset)
+    let raw_offset = libc::off64_t::try_from(offset)
         .map_err(|_| format!("Invalid LBA offset {offset}: exceeds off_t range"))?;
     let clamped_len = len.clamp(512, 8 * 1024 * 1024);
     let aligned_len = clamped_len.div_ceil(4096) * 4096;
@@ -618,7 +618,7 @@ pub fn read_raw_device_chunk(
     };
     let read_bytes = loop {
         let rc = unsafe {
-            libc::pread(
+            libc::pread64(
                 file.as_raw_fd(),
                 buf.as_mut_ptr().cast::<libc::c_void>(),
                 read_req,

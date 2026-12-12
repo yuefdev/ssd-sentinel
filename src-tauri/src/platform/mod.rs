@@ -82,10 +82,36 @@ pub fn powershell(
     if !matches!(mode, "Inventory" | "Performance" | "ReTrim") {
         return Err("Geçersiz Windows sorgusu.".into());
     }
-    let mut file = tempfile::Builder::new()
-        .suffix(".ps1")
-        .tempfile()
-        .map_err(|e| e.to_string())?;
+    let script_dir = if is_admin() {
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let d = PathBuf::from(sys_root).join("Temp");
+        if d.is_dir() && !reparse(&d) {
+            d
+        } else {
+            std::env::temp_dir()
+        }
+    } else {
+        std::env::temp_dir()
+    };
+    let script_path = script_dir.join(format!(
+        "ssd-sentinel-ps-{}.ps1",
+        uuid::Uuid::new_v4().simple()
+    ));
+    struct PsTempGuard(PathBuf);
+    impl Drop for PsTempGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _ps_guard = PsTempGuard(script_path.clone());
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(1); // FILE_SHARE_READ
+    }
+    let mut file = opts.open(&script_path).map_err(|e| e.to_string())?;
     file.write_all(include_bytes!("../../../tools/windows_metrics.ps1"))
         .map_err(|e| e.to_string())?;
     file.flush().map_err(|e| e.to_string())?;
@@ -101,7 +127,7 @@ pub fn powershell(
     .map(|s| s.to_string())
     .collect();
     command.extend([
-        file.path().to_string_lossy().into_owned(),
+        script_path.to_string_lossy().into_owned(),
         "-Mode".into(),
         mode.into(),
     ]);
@@ -112,6 +138,7 @@ pub fn powershell(
         Duration::from_secs(seconds),
         cancel,
     )?;
+    drop(file);
     if result.code != 0 {
         return Err(result.stderr.chars().take(1200).collect());
     }

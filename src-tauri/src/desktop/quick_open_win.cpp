@@ -15,21 +15,22 @@
 #include <stdexcept>
 using Microsoft::WRL::ComPtr;
 namespace fs=std::filesystem;
-static ComPtr<IExplorerBrowser> browser;
+static IExplorerBrowser* g_active_browser = nullptr;
 static void check(HRESULT hr){if(FAILED(hr))throw std::runtime_error("Shell operation failed: "+std::to_string(hr));}
 static LRESULT CALLBACK wnd(HWND w,UINT m,WPARAM a,LPARAM b){
-    if(m==WM_SIZE&&browser){RECT r{};GetClientRect(w,&r);browser->SetRect(nullptr,r);}
+    if(m==WM_SIZE&&g_active_browser){RECT r{};GetClientRect(w,&r);g_active_browser->SetRect(nullptr,r);}
     if(m==WM_DESTROY){PostQuitMessage(0);return 0;}
     return DefWindowProcW(w,m,a,b);
 }
-static HWND host(PCIDLIST_ABSOLUTE pidl,const fs::path& p){
+static HWND host(PCIDLIST_ABSOLUTE pidl,const fs::path& p,ComPtr<IExplorerBrowser>& browser){
     auto inst=GetModuleHandleW(nullptr);WNDCLASSW wc{};wc.lpfnWndProc=wnd;wc.hInstance=inst;
     wc.lpszClassName=L"SentinelFolderView";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
-    if(!RegisterClassW(&wc))throw std::runtime_error("RegisterClass");
+    if(!RegisterClassW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)throw std::runtime_error("RegisterClass");
     HWND w=CreateWindowW(wc.lpszClassName,p.c_str(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
                          CW_USEDEFAULT,CW_USEDEFAULT,860,580,nullptr,nullptr,inst,nullptr);
     if(!w)throw std::runtime_error("CreateWindow");
     check(CoCreateInstance(CLSID_ExplorerBrowser,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&browser)));
+    g_active_browser=browser.Get();
     RECT r{};GetClientRect(w,&r);FOLDERSETTINGS settings{FVM_DETAILS,FWF_AUTOARRANGE|FWF_NOCLIENTEDGE};
     check(browser->SetOptions(EBO_NOPERSISTVIEWSTATE));check(browser->Initialize(w,&r,&settings));
     check(browser->BrowseToIDList(pidl,SBSP_ABSOLUTE));ShowWindow(w,SW_SHOW);UpdateWindow(w);return w;
@@ -94,22 +95,29 @@ extern "C" int sentinel_package_dir(const wchar_t* family, wchar_t* dst, UINT32 
 extern "C" int sentinel_folder(const wchar_t* directory) {
     if (FAILED(OleInitialize(nullptr))) return 1;
     int rc = 1;
-    try {
-        PIDLIST_ABSOLUTE dir=nullptr;
-        check(SHParseDisplayName(directory,nullptr,&dir,0,nullptr));
-        try { host(dir, directory); } catch (...) { CoTaskMemFree(dir); throw; }
-        CoTaskMemFree(dir);
-        MSG msg{}; BOOL result;
-        while ((result = GetMessageW(&msg,nullptr,0,0)) > 0) {
-            if (browser && msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST) {
-                ComPtr<IShellView> v;
-                if (SUCCEEDED(browser->GetCurrentView(IID_PPV_ARGS(&v))) && v->TranslateAccelerator(&msg)==S_OK) continue;
+    {
+        ComPtr<IExplorerBrowser> browser;
+        try {
+            PIDLIST_ABSOLUTE dir=nullptr;
+            check(SHParseDisplayName(directory,nullptr,&dir,0,nullptr));
+            try { host(dir, directory, browser); } catch (...) { CoTaskMemFree(dir); throw; }
+            CoTaskMemFree(dir);
+            MSG msg{}; BOOL result;
+            while ((result = GetMessageW(&msg,nullptr,0,0)) > 0) {
+                if (browser && msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST) {
+                    ComPtr<IShellView> v;
+                    if (SUCCEEDED(browser->GetCurrentView(IID_PPV_ARGS(&v))) && v->TranslateAccelerator(&msg)==S_OK) continue;
+                }
+                TranslateMessage(&msg); DispatchMessageW(&msg);
             }
-            TranslateMessage(&msg); DispatchMessageW(&msg);
+            if (browser) browser->Destroy();
+            rc = result == 0 ? 0 : 1;
+        } catch (const std::exception&) {
+            if (browser) browser->Destroy();
+            MessageBoxW(nullptr, L"Klasör açılamadı / Cannot open folder.", L"SSD Sentinel", MB_ICONERROR);
         }
-        browser->Destroy(); browser.Reset(); rc = result == 0 ? 0 : 1;
-    } catch (const std::exception&) {
-        MessageBoxW(nullptr, L"Klasör açılamadı / Cannot open folder.", L"SSD Sentinel", MB_ICONERROR);
+        g_active_browser = nullptr;
+        browser.Reset();
     }
     OleUninitialize();
     return rc;
