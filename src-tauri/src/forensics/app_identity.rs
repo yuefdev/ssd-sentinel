@@ -383,13 +383,26 @@ pub fn classify_app_category(
     "Uygulama"
 }
 
+fn sanitize_shell_display_token(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'))
+        .collect();
+    let collapsed = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        "app".into()
+    } else {
+        collapsed.chars().take(64).collect()
+    }
+}
+
 /// Returns the most accurate `winget` command (`winget install --id ... -e` for known apps,
 /// otherwise `winget search "<name>"`).
 pub fn winget_command_for_app(canonical_key: &str, display_name: &str) -> String {
     if let Some((_, _, _, winget_id)) = lookup_known_app(canonical_key) {
         return format!("winget install --id {winget_id} -e");
     }
-    let clean = display_name.replace('"', "").trim().to_owned();
+    let clean = sanitize_shell_display_token(display_name);
     format!("winget search \"{clean}\"")
 }
 
@@ -404,15 +417,21 @@ pub fn reinstall_command_for_app(
     if !selected_letter.starts_with('/') && !exe_path.starts_with('/') {
         return winget_command_for_app(canonical_key, display_name);
     }
-    let clean_name = display_name.replace(['"', '\''], "").trim().to_owned();
+    let clean_name = sanitize_shell_display_token(display_name);
     let pkg_slug: String = canonical_key
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .collect();
+    let pkg_fallback: String = clean_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
     let pkg = if pkg_slug.len() >= 2 {
         pkg_slug.as_str()
+    } else if !pkg_fallback.is_empty() {
+        pkg_fallback.as_str()
     } else {
-        clean_name.as_str()
+        "app"
     };
     if Path::new("/usr/bin/pacman").is_file() || Path::new("/bin/pacman").is_file() {
         return format!("sudo pacman -S {pkg}  # or: pacman -Ss \"{clean_name}\"");
@@ -522,5 +541,9 @@ mod tests {
         );
         assert_eq!(extract_install_dir("/usr/bin/python3"), None);
         assert_eq!(friendly_name_from_path("/opt/Tools/MyApp/app"), "MyApp");
+        assert_eq!(
+            winget_command_for_app("unknown_app", "Bad$(rm -rf /);echo"),
+            "winget search \"Badrm -rf echo\""
+        );
     }
 }

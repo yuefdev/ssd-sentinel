@@ -23,7 +23,15 @@ pub fn release_quarantine_vault(root: &Path) -> Result<u64, String> {
     for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let p = entry.path();
-        if p.is_file() {
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || platform::reparse(&p) {
+            return Err(
+                "Quarantine entry is a symlink or reparse point; operation aborted.".into(),
+            );
+        }
+        if meta.file_type().is_file() {
             #[cfg(windows)]
             win::clear_readonly_and_attributes(&p);
             #[cfg(unix)]
@@ -63,5 +71,23 @@ mod tests {
 
         assert_eq!(release_quarantine_vault(dir.path()).unwrap(), 1);
         assert!(!q.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn release_quarantine_vault_refuses_symlinks_without_modifying_target() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secret = dir.path().join("secret.key");
+        fs::write(&secret, b"private").unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let q = quarantine_dir(dir.path());
+        fs::create_dir_all(&q).unwrap();
+        symlink(&secret, q.join("link.qbin")).unwrap();
+
+        assert!(release_quarantine_vault(dir.path()).is_err());
+        let mode = fs::metadata(&secret).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

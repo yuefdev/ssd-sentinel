@@ -3,7 +3,7 @@ use crate::linux_priv::{self, HelperOp};
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 
 struct LinuxAlignedBuf {
@@ -47,6 +47,7 @@ impl RawDevReader {
                 .open(device)
                 .or_else(|_| OpenOptions::new().read(true).open(device))
                 .map_err(|e| format!("{device} açılamadı: {e}"))?;
+            linux_priv::ensure_fd_is_block_device(&file, device)?;
             let buf = LinuxAlignedBuf::alloc(chunk_size)?;
             Ok(Self::Direct(file, buf))
         } else if linux_priv::is_helper_active() {
@@ -77,13 +78,20 @@ impl RawDevReader {
             Self::Direct(file, buf) => {
                 let slice = &mut buf.as_mut_slice()[..len];
                 let t0 = Instant::now();
-                let n = unsafe {
-                    libc::pread(
-                        file.as_raw_fd(),
-                        slice.as_mut_ptr().cast::<libc::c_void>(),
-                        len,
-                        offset as libc::off_t,
-                    )
+                let n = loop {
+                    let rc = unsafe {
+                        libc::pread64(
+                            file.as_raw_fd(),
+                            slice.as_mut_ptr().cast::<libc::c_void>(),
+                            len,
+                            offset as libc::off64_t,
+                        )
+                    };
+                    if rc < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+                    {
+                        continue;
+                    }
+                    break rc;
                 };
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
                 if n < 0 {
@@ -115,7 +123,7 @@ impl RawDevReader {
     }
 }
 
-type ProbeChunkResult = (Vec<(u64, Option<f64>, Option<String>)>, u64);
+type ProbeChunkResult = (Vec<(u64, u64, Option<f64>, Option<String>)>, u64);
 
 fn probe_chunk_4k(
     core: &Core,
@@ -125,22 +133,39 @@ fn probe_chunk_4k(
 ) -> ProbeChunkResult {
     let mut hits = Vec::new();
     let mut probed = 0u64;
+    let mut consecutive_errors = 0u32;
     let mut pos = chunk_off;
     let end = chunk_off.saturating_add(chunk_len);
-    while pos < end {
+    while pos + 4096 <= end {
         if cancelled(core).is_err() {
             break;
         }
-        let len = (end - pos).min(4096) as usize;
         probed += 1;
-        match reader.read_timed(pos, len) {
+        match reader.read_timed(pos, 4096) {
             Ok(ms) => {
+                consecutive_errors = 0;
                 if ms > SLOW_LBA_MS {
-                    hits.push((pos, Some(ms), None));
+                    hits.push((pos, 4096, Some(ms), None));
                 }
             }
             Err(e) => {
-                hits.push((pos, None, Some(e)));
+                consecutive_errors += 1;
+                hits.push((pos, 4096, None, Some(e)));
+                if consecutive_errors >= 16 {
+                    let rest = end.saturating_sub(pos + 4096);
+                    if rest > 0 {
+                        hits.push((
+                            pos + 4096,
+                            rest,
+                            None,
+                            Some(format!(
+                                "Ardışık okuma hatası; kalan {} KiB okunamaz kabul edildi",
+                                rest / 1024
+                            )),
+                        ));
+                    }
+                    break;
+                }
             }
         }
         pos += 4096;
@@ -237,7 +262,8 @@ pub fn run_physical_scan(
     let dev_path = mapped.device.clone();
     let mut reader = RawDevReader::open(&dev_path, CHUNK as usize)?;
     let disk_bytes = reader.device_bytes(&dev_path)?;
-    let sector = mapped.logical_block_size.unwrap_or(512).clamp(512, 4096);
+    let sector = mapped.logical_block_size.unwrap_or(4096).clamp(512, 4096);
+    let align = sector.max(4096);
     let baseline = SmartSnapshot::from_disk(&mapped);
     let is_hdd = mapped.kind == "HDD";
     let want_resume = request.options.get("resume") == Some(&json!(true));
@@ -399,11 +425,11 @@ pub fn run_physical_scan(
             thermal_pauses,
             lat_base: lat_base.clone(),
         };
-        let zone_start = (disk_bytes / BLOCKS as u64 * i as u64) / sector * sector;
+        let zone_start = (disk_bytes / BLOCKS as u64 * i as u64) / align * align;
         let zone_end = if i + 1 == BLOCKS {
-            disk_bytes / sector * sector
+            disk_bytes / align * align
         } else {
-            (disk_bytes / BLOCKS as u64 * (i as u64 + 1)) / sector * sector
+            (disk_bytes / BLOCKS as u64 * (i as u64 + 1)) / align * align
         };
         let mut off = zone_start;
         let mut zone_read = 0u64;
@@ -435,7 +461,7 @@ pub fn run_physical_scan(
                 }
                 last_smart = Instant::now();
             }
-            let len = (zone_end - off).min(CHUNK) / sector * sector;
+            let len = (zone_end - off).min(CHUNK) / align * align;
             if len == 0 {
                 break;
             }
@@ -486,14 +512,14 @@ pub fn run_physical_scan(
                         latency_ms: (!failed).then_some(ms),
                     });
                 }
-                for (pos, lat, err) in hits {
+                for (pos, span_len, lat, err) in hits {
                     if err.is_some() {
-                        unreadable_bytes += 4096;
+                        unreadable_bytes = unreadable_bytes.saturating_add(span_len);
                     }
                     if targets.len() < surface_triage::MAX_TARGETS {
                         targets.push(Target {
                             offset: pos,
-                            len: 4096,
+                            len: span_len,
                             kind: if err.is_some() {
                                 TargetKind::Unreadable
                             } else {
@@ -507,7 +533,7 @@ pub fn run_physical_scan(
                     }
                     if bad_lbas.len() < 64 {
                         bad_lbas.push(json!({
-                            "lba": pos / 512,
+                            "lba": pos / sector,
                             "offset_bytes": pos,
                             "latency_ms": lat,
                             "error": err
@@ -562,6 +588,11 @@ pub fn run_physical_scan(
             }
         }
 
+        if let Err(e) = cancelled(core) {
+            persist_checkpoint(&boundary, &zones, &targets, &bad_lbas, &bad_byte_offsets);
+            return Err(e);
+        }
+
         let zone_mb_s = if zone_ms_total > 0.0 {
             Some((zone_read as f64 / 1e6) / (zone_ms_total / 1000.0))
         } else {
@@ -586,7 +617,7 @@ pub fn run_physical_scan(
                 "mb_s": zone_mb_s,
                 "offset_bytes": zone_start,
                 "bytes": zone_end - zone_start,
-                "file": format!("{dev_path} · LBA {}–{}", zone_start / 512, zone_end / 512),
+                "file": format!("{dev_path} · LBA {}–{}", zone_start / sector, zone_end / sector),
                 "error": first_error.map(|e| format!("{zone_errors} okunamayan parça · {e}")).or_else(|| (zone_slow > 0).then(|| format!("{zone_slow} yavaş parça (>{SLOW_LBA_MS:.0} ms)"))),
                 "slow_chunks": zone_slow,
                 "error_chunks": zone_errors
@@ -720,14 +751,20 @@ pub fn run_targeted_repair(
         .iter()
         .find(|v| v["letter"] == request.letter)
         .ok_or("Seçilen bağlama noktası bu fiziksel diske ait değil.")?;
+    let sector = mapped.logical_block_size.unwrap_or(512).clamp(512, 4096);
     let vol_dev = vol["device"].as_str().unwrap_or("");
     let vol_fs = vol["filesystem"].as_str().unwrap_or("");
-    let (vol_start, vol_len) = crate::platform_linux::volume_disk_span(vol_dev).unwrap_or((
-        0,
-        mapped.metrics["capacity_bytes"]
-            .as_u64()
-            .unwrap_or(u64::MAX),
-    ));
+    let vol_fs_lower = vol_fs.to_ascii_lowercase();
+    let linear_fiemap_safe = !vol_fs_lower.contains("btrfs")
+        && !vol_dev.contains("/dm-")
+        && !vol_dev.contains("/mapper/")
+        && !vol_dev.contains("/md");
+    let Some((vol_start, vol_len)) = crate::platform_linux::volume_disk_span(vol_dev) else {
+        return Err(
+            "Cannot determine physical partition offset for this Linux volume; pinpoint repair refused to avoid coordinate mismatch."
+                .into(),
+        );
+    };
     let cluster = 4096u64;
     let (regions, outside) = surface_triage::plan_regions(&targets, vol_start, vol_len, cluster);
 
@@ -750,22 +787,22 @@ pub fn run_targeted_repair(
     let total = regions.len();
     lock(&core.job)["total"] = json!(total.max(1));
     let qdir = quarantine_dir(root);
-    if is_hdd && total > 0 {
-        std::fs::create_dir_all(&qdir).map_err(|e| e.to_string())?;
+    if qdir.exists() && platform::reparse(&qdir) {
+        return Err("Quarantine folder is a reparse point; operation refused.".into());
     }
 
     let mut repairs = Vec::new();
     let mut damaged = Vec::new();
     let mut advice = Vec::new();
     let mut healed = 0usize;
-    let mut quarantined_runs = 0usize;
+    let mut unplaceable = 0usize;
     let mut relocated_files = 0usize;
     let mut relocated_bytes = 0u64;
-    let mut quarantine_bytes = 0u64;
     let mut written = 0u64;
     let mut before_sum = 0.0f64;
     let mut after_sum = 0.0f64;
     let mut paired = 0usize;
+    let mut thermal_pauses = 0u64;
     let mut last_smart = Instant::now();
     let slow_ms = scan_slow.unwrap_or(if is_hdd { 80.0 } else { 30.0 });
     let root_dev = std::fs::metadata(root).map(|m| m.dev()).ok();
@@ -773,99 +810,151 @@ pub fn run_targeted_repair(
     for (idx, r) in regions.iter().enumerate() {
         cancelled(core)?;
         if last_smart.elapsed() >= Duration::from_secs(60) {
-            let mut pauses = 0u64;
-            check_thermal_and_cascade(core, &mapped, &baseline, 0, &mut pauses)?;
+            check_thermal_and_cascade(core, &mapped, &baseline, 0, &mut thermal_pauses)?;
             last_smart = Instant::now();
         }
         let disk_off = vol_start.saturating_add(r.lcn.saturating_mul(cluster));
-        let region_bytes = r.clusters.saturating_mul(cluster).clamp(4096, 1024 * 1024);
-        let before_ms = reader.read_timed(disk_off, region_bytes as usize).ok();
+        let full_region_bytes = r.clusters.saturating_mul(cluster).max(4096);
+        let probe_off = if r.dead_zone && full_region_bytes > surface_triage::DEAD_ZONE_MARGIN {
+            disk_off.saturating_add(surface_triage::DEAD_ZONE_MARGIN)
+        } else {
+            disk_off
+        };
+        let probe_len = full_region_bytes
+            .saturating_sub(probe_off.saturating_sub(disk_off))
+            .clamp(4096, 1024 * 1024) as usize;
+        let before_ms = reader.read_timed(probe_off, probe_len).ok();
         let mut moved_files = Vec::new();
         let mut lost_files = Vec::new();
 
         // Locate overlapping user files via FIEMAP and safely rewrite to fresh extents.
-        if let Some(r_dev) = root_dev {
-            let rel_start = r.lcn.saturating_mul(cluster);
-            let rel_end = rel_start.saturating_add(region_bytes);
-            let mut stack = vec![root.to_path_buf()];
-            let mut visited = 0usize;
-            while let Some(dir) = stack.pop() {
-                if cancelled(core).is_err() || visited > 8000 || moved_files.len() >= 8 {
-                    break;
-                }
-                let Ok(entries) = std::fs::read_dir(&dir) else {
-                    continue;
-                };
-                for entry in entries.filter_map(Result::ok) {
-                    visited += 1;
-                    if visited > 8000 {
+        if linear_fiemap_safe {
+            if let Some(r_dev) = root_dev {
+                let rel_start = r.lcn.saturating_mul(cluster);
+                let rel_end = rel_start.saturating_add(full_region_bytes);
+                let mut stack = vec![root.to_path_buf()];
+                let mut visited = 0usize;
+                while let Some(dir) = stack.pop() {
+                    if cancelled(core).is_err() || visited > 8000 || moved_files.len() >= 8 {
                         break;
                     }
-                    let p = entry.path();
-                    if platform::reparse(&p) {
-                        continue;
-                    }
-                    let Ok(meta) = entry.metadata() else {
+                    let Ok(entries) = std::fs::read_dir(&dir) else {
                         continue;
                     };
-                    if meta.dev() != r_dev {
-                        continue;
-                    }
-                    if meta.is_dir() {
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        if !matches!(name.as_str(), "proc" | "sys" | "dev" | "run")
-                            && !crate::tiering::is_forbidden_path(&p)
-                            && stack.len() < 512
-                        {
-                            stack.push(p);
+                    for entry in entries.filter_map(Result::ok) {
+                        visited += 1;
+                        if visited > 8000 {
+                            break;
                         }
-                    } else if meta.is_file() && meta.len() > 0 && meta.len() <= 256 * 1024 * 1024 {
-                        if let Some(exts) = crate::platform_linux::fiemap_extents(&p) {
-                            let overlaps = exts.iter().any(|&(phys, elen)| {
-                                let e_end = phys.saturating_add(elen);
-                                phys < rel_end && e_end > rel_start
-                            });
-                            if overlaps {
-                                if let Some(parent) = p.parent() {
-                                    let tmp = parent.join(format!(
-                                        ".sentinel-refresh-{}",
-                                        uuid::Uuid::new_v4().simple()
-                                    ));
-                                    let rewrite_ok = (|| -> Result<u64, String> {
-                                        let mut src = File::open(&p).map_err(|e| e.to_string())?;
-                                        let mut dst =
-                                            File::create(&tmp).map_err(|e| e.to_string())?;
-                                        let mut buf = vec![0u8; 256 * 1024];
-                                        let mut total_cp = 0u64;
-                                        loop {
-                                            let n =
-                                                src.read(&mut buf).map_err(|e| e.to_string())?;
-                                            if n == 0 {
-                                                break;
+                        let p = entry.path();
+                        if platform::reparse(&p) {
+                            continue;
+                        }
+                        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                            continue;
+                        };
+                        if meta.file_type().is_symlink() || meta.dev() != r_dev {
+                            continue;
+                        }
+                        if meta.is_dir() {
+                            let name = entry.file_name().to_string_lossy().to_string();
+                            if !matches!(name.as_str(), "proc" | "sys" | "dev" | "run")
+                                && !crate::tiering::is_forbidden_path(&p)
+                                && stack.len() < 512
+                            {
+                                stack.push(p);
+                            }
+                        } else if meta.is_file()
+                            && meta.len() > 0
+                            && meta.len() <= 256 * 1024 * 1024
+                            && meta.nlink() == 1
+                            && !crate::tiering::is_forbidden_path(&p)
+                        {
+                            if let Some(exts) = crate::platform_linux::fiemap_extents(&p) {
+                                let overlaps = exts.iter().any(|&(phys, elen)| {
+                                    let e_end = phys.saturating_add(elen);
+                                    phys < rel_end && e_end > rel_start
+                                });
+                                if overlaps {
+                                    if let Some(parent) = p.parent() {
+                                        let tmp = parent.join(format!(
+                                            ".sentinel-refresh-{}",
+                                            uuid::Uuid::new_v4().simple()
+                                        ));
+                                        let orig_ino = meta.ino();
+                                        let orig_len = meta.len();
+                                        let orig_mtime = meta.modified().ok();
+                                        let orig_uid = meta.uid();
+                                        let orig_gid = meta.gid();
+                                        let rewrite_ok = (|| -> Result<u64, String> {
+                                            let mut src = OpenOptions::new()
+                                                .read(true)
+                                                .custom_flags(libc::O_NOFOLLOW)
+                                                .open(&p)
+                                                .map_err(|e| e.to_string())?;
+                                            let mut dst = OpenOptions::new()
+                                                .write(true)
+                                                .create_new(true)
+                                                .mode(0o600)
+                                                .open(&tmp)
+                                                .map_err(|e| e.to_string())?;
+                                            let mut buf = vec![0u8; 256 * 1024];
+                                            let mut total_cp = 0u64;
+                                            loop {
+                                                let n = src
+                                                    .read(&mut buf)
+                                                    .map_err(|e| e.to_string())?;
+                                                if n == 0 {
+                                                    break;
+                                                }
+                                                dst.write_all(&buf[..n])
+                                                    .map_err(|e| e.to_string())?;
+                                                total_cp += n as u64;
                                             }
-                                            dst.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                                            total_cp += n as u64;
-                                        }
-                                        dst.sync_all().map_err(|e| e.to_string())?;
-                                        let _ = std::fs::set_permissions(&tmp, meta.permissions());
-                                        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
-                                        Ok(total_cp)
-                                    })();
-                                    match rewrite_ok {
-                                        Ok(cp_bytes) => {
-                                            relocated_files += 1;
-                                            relocated_bytes += cp_bytes;
-                                            written += cp_bytes;
-                                            moved_files.push(p.to_string_lossy().into_owned());
-                                        }
-                                        Err(err) => {
-                                            let _ = std::fs::remove_file(&tmp);
-                                            lost_files.push(p.to_string_lossy().into_owned());
-                                            damaged.push(json!({
-                                                "path": p.to_string_lossy(),
-                                                "block": idx,
-                                                "error": err
-                                            }));
+                                            dst.sync_all().map_err(|e| e.to_string())?;
+                                            if linux_priv::is_root() {
+                                                unsafe {
+                                                    libc::fchown(
+                                                        dst.as_raw_fd(),
+                                                        orig_uid,
+                                                        orig_gid,
+                                                    );
+                                                }
+                                            }
+                                            let _ =
+                                                std::fs::set_permissions(&tmp, meta.permissions());
+                                            let after_meta = std::fs::symlink_metadata(&p)
+                                                .map_err(|e| e.to_string())?;
+                                            if after_meta.file_type().is_symlink()
+                                                || after_meta.ino() != orig_ino
+                                                || after_meta.len() != orig_len
+                                                || after_meta.modified().ok() != orig_mtime
+                                            {
+                                                return Err(
+                                                    "File changed concurrently during refresh; skipped safely."
+                                                        .into(),
+                                                );
+                                            }
+                                            std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+                                            Ok(total_cp)
+                                        })(
+                                        );
+                                        match rewrite_ok {
+                                            Ok(cp_bytes) => {
+                                                relocated_files += 1;
+                                                relocated_bytes += cp_bytes;
+                                                written += cp_bytes;
+                                                moved_files.push(p.to_string_lossy().into_owned());
+                                            }
+                                            Err(err) => {
+                                                let _ = std::fs::remove_file(&tmp);
+                                                lost_files.push(p.to_string_lossy().into_owned());
+                                                damaged.push(json!({
+                                                    "path": p.to_string_lossy(),
+                                                    "block": idx,
+                                                    "error": err
+                                                }));
+                                            }
                                         }
                                     }
                                 }
@@ -876,7 +965,7 @@ pub fn run_targeted_repair(
             }
         }
 
-        let after_ms = reader.read_timed(disk_off, region_bytes as usize).ok();
+        let after_ms = reader.read_timed(probe_off, probe_len).ok();
         let mut status = "ok";
         let mut action = if is_hdd { "refresh" } else { "relocate" };
         let mut result_str = if en {
@@ -885,22 +974,16 @@ pub fn run_targeted_repair(
             "Taze bloklara taşındı".to_string()
         };
 
-        if is_hdd && (isolate_mode || after_ms.is_none_or(|a| a > slow_ms)) {
-            action = "quarantine";
-            let fence = qdir.join(format!("zone-{disk_off}.lock"));
-            if let Ok(mut f) = File::create(&fence) {
-                let _ = f.write_all(format!("isolated_lba={}\n", disk_off / 512).as_bytes());
-                let _ = std::fs::set_permissions(&fence, std::fs::Permissions::from_mode(0o400));
-            }
-            quarantined_runs += 1;
-            quarantine_bytes += region_bytes;
-            status = "warning";
+        if is_hdd && (isolate_mode || r.dead_zone || after_ms.is_none_or(|a| a > slow_ms)) {
+            action = "isolate";
+            unplaceable += 1;
+            status = if after_ms.is_none() { "bad" } else { "warning" };
             result_str = if en {
-                "Isolated in quarantine vault".to_string()
+                "Offline fsck bad-block isolation required (e2fsck -cc)".to_string()
             } else {
-                "Karantina alanına ayrıldı".to_string()
+                "Çevrimdışı fsck bozuk blok izolasyonu gerekli (e2fsck -cc)".to_string()
             };
-        } else if after_ms.is_some_and(|a| a <= slow_ms) {
+        } else if after_ms.is_some_and(|a| a <= slow_ms) && (!is_hdd || !moved_files.is_empty()) {
             healed += 1;
         } else if after_ms.is_none() {
             status = "bad";
@@ -917,9 +1000,9 @@ pub fn run_targeted_repair(
             paired += 1;
         }
         repairs.push(json!({
-            "lba": disk_off / 512,
+            "lba": disk_off / sector,
             "offset_bytes": disk_off,
-            "bytes": region_bytes,
+            "bytes": full_region_bytes,
             "kind": r.kind,
             "kind_label": r.kind.label_for(en),
             "dead_zone": r.dead_zone,
@@ -939,6 +1022,18 @@ pub fn run_targeted_repair(
     }
 
     let smart_after = poll_smart_snapshot(core, &mapped).unwrap_or_else(|_| baseline.clone());
+    let recovered_pending = baseline.pending_197.saturating_sub(smart_after.pending_197);
+    if unplaceable > 0 {
+        advice.push(if en {
+            format!(
+                "{unplaceable} region(s) require offline bad-block marking (e.g. unmount and run `e2fsck -cc {vol_dev}`)."
+            )
+        } else {
+            format!(
+                "{unplaceable} bölge için çevrimdışı bozuk blok işaretlemesi gerekir (örn. bölümü ayırıp `e2fsck -cc {vol_dev}` çalıştırın)."
+            )
+        });
+    }
     if outside > 0 {
         advice.push(if en {
             format!(
@@ -980,12 +1075,12 @@ pub fn run_targeted_repair(
             "regions": total,
             "outside_volume": outside,
             "healed": healed,
-            "quarantined_runs": quarantined_runs,
-            "unplaceable": 0,
+            "quarantined_runs": 0,
+            "unplaceable": unplaceable,
             "relocated_files": relocated_files,
             "relocated_bytes": relocated_bytes,
-            "isolated_clusters": quarantine_bytes / cluster,
-            "isolated_bytes": quarantine_bytes,
+            "isolated_clusters": 0,
+            "isolated_bytes": 0,
             "data_loss_files": damaged.len(),
             "speed": {
                 "before_avg_ms": if paired > 0 { Some(before_sum / paired as f64) } else { None },
@@ -996,14 +1091,14 @@ pub fn run_targeted_repair(
             "advice": advice,
             "zbr_profile": scan_zbr,
             "filesystem_check": fs_check,
-            "thermal_pauses": 0,
+            "thermal_pauses": thermal_pauses,
             "smart_before": baseline,
             "smart_after": smart_after,
-            "recovered_pending": 0,
+            "recovered_pending": recovered_pending,
             "scope": if en {
-                format!("Pinpoint Linux repair: {total} target zones · {healed} healed · {relocated_files} files refreshed · {quarantined_runs} isolated.")
+                format!("Pinpoint Linux repair: {total} target zones · {healed} healed · {relocated_files} files refreshed · {unplaceable} require offline isolation.")
             } else {
-                format!("Nokta atışı Linux onarım: {total} hedef bölge · {healed} onarıldı · {relocated_files} dosya tazelendi · {quarantined_runs} kapatıldı.")
+                format!("Nokta atışı Linux onarım: {total} hedef bölge · {healed} onarıldı · {relocated_files} dosya tazelendi · {unplaceable} çevrimdışı izolasyon gerektiriyor.")
             }
         });
     }

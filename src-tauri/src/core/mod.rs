@@ -1,3 +1,27 @@
+//! Central application state, single-flight concurrency permit, write-guard
+//! enforcement, and orchestration across storage subsystems:
+//! - [`discovery`]: SMART scan parsing, alias deduplication, USB target hints.
+//! - [`preferences`]: UI language/mode preferences and SQLite query helpers.
+//! - [`recovery_ops`]: Recovery job lookup, previews, and external batch restore.
+//! - [`tiering_ops`]: Hot/cold volume analysis, file relocation, and rollback.
+//! - [`workspace_ops`]: Space map analysis and developer workspace cleanup.
+
+mod discovery;
+mod preferences;
+mod recovery_ops;
+mod tiering_ops;
+mod workspace_ops;
+
+#[cfg(target_os = "linux")]
+use discovery::append_missed_usb_targets;
+#[cfg(not(target_os = "linux"))]
+use discovery::inventory_pd_targets;
+use discovery::usb_target_for_device;
+pub use discovery::{
+    deduplicate_live_aliases, deduplicate_live_aliases_lang, format_probe_failures,
+    parse_scan_devices,
+};
+
 use crate::{
     jobs,
     model::{self, normalise, Disk},
@@ -41,300 +65,6 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub fn parse_scan_devices(scan: &Value) -> (Vec<(String, Option<String>)>, Vec<String>) {
-    let mut targets: Vec<(String, Option<String>)> = Vec::new();
-    let mut notes: Vec<String> = Vec::new();
-    let Some(devices) = scan["devices"].as_array() else {
-        return (targets, notes);
-    };
-    for device in devices.iter().take(256) {
-        if let Some(err) = device["open_error"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let dev_name = device["name"].as_str().unwrap_or("?");
-            notes.push(format!("{dev_name}: {err}"));
-            continue;
-        }
-        let Some(name) = device["name"].as_str() else {
-            continue;
-        };
-        if !name.starts_with("/dev/")
-            || name.len() > 200
-            || name
-                .chars()
-                .any(|c| c.is_ascii_whitespace() || c.is_control())
-        {
-            continue;
-        }
-        let kind = match device.get("type") {
-            Some(v) if !v.is_null() => {
-                let Some(k) = v.as_str() else {
-                    continue;
-                };
-                if k.is_empty()
-                    || k.starts_with('-')
-                    || k.len() > 80
-                    || k.chars().any(|c| c.is_ascii_whitespace() || c.is_control())
-                {
-                    continue;
-                }
-                Some(k.to_owned())
-            }
-            _ => None,
-        };
-        let pair = (name.to_owned(), kind);
-        if !targets.iter().any(|existing| existing == &pair) {
-            targets.push(pair);
-        }
-    }
-    (targets, notes)
-}
-
-fn metric_u64_val(v: &Value) -> Option<u64> {
-    v.as_u64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
-}
-
-fn device_namespace(dev: &str) -> &'static str {
-    if dev.starts_with("/dev/csmi") {
-        "csmi"
-    } else if dev.starts_with("/dev/nvme") {
-        "nvme"
-    } else if dev.starts_with("/dev/pd") {
-        "pd"
-    } else if dev.starts_with("/dev/sd") {
-        "sd"
-    } else {
-        "other"
-    }
-}
-
-fn is_same_physical_alias(a: &Disk, b: &Disk) -> bool {
-    if a.id != b.id || !a.stable_identity || !b.stable_identity || a.device == b.device {
-        return false;
-    }
-    if let (Some(af), Some(bf)) = (
-        a.firmware
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        b.firmware
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-    ) {
-        if !af.eq_ignore_ascii_case(bf) {
-            return false;
-        }
-    }
-    if let (Some(ca), Some(cb)) = (
-        metric_u64_val(&a.metrics["capacity_bytes"]).filter(|&c| c > 0),
-        metric_u64_val(&b.metrics["capacity_bytes"]).filter(|&c| c > 0),
-    ) {
-        if ca != cb {
-            return false;
-        }
-    }
-    if !a.nvme_eui64.is_empty()
-        && !b.nvme_eui64.is_empty()
-        && !a.nvme_eui64.iter().any(|e| b.nvme_eui64.contains(e))
-    {
-        return false;
-    }
-    if !a.nvme_nguid.is_empty()
-        && !b.nvme_nguid.is_empty()
-        && !a.nvme_nguid.iter().any(|n| b.nvme_nguid.contains(n))
-    {
-        return false;
-    }
-    if let (Some(wa), Some(wb)) = (a.wwn.as_deref(), b.wwn.as_deref()) {
-        if wa != wb {
-            return false;
-        }
-    }
-    if device_namespace(&a.device) != device_namespace(&b.device) {
-        return true;
-    }
-    if (!a.nvme_eui64.is_empty() && a.nvme_eui64.iter().any(|e| b.nvme_eui64.contains(e)))
-        || (!a.nvme_nguid.is_empty() && a.nvme_nguid.iter().any(|n| b.nvme_nguid.contains(n)))
-        || (a.wwn.is_some() && a.wwn == b.wwn)
-    {
-        return true;
-    }
-    match (
-        metric_u64_val(&a.metrics["power_on_hours"]),
-        metric_u64_val(&b.metrics["power_on_hours"]),
-        metric_u64_val(&a.metrics["power_cycles"]),
-        metric_u64_val(&b.metrics["power_cycles"]),
-    ) {
-        (Some(ha), Some(hb), Some(ca), Some(cb)) if ha == hb && ca == cb => {
-            match (
-                metric_u64_val(&a.metrics["written_bytes"]),
-                metric_u64_val(&b.metrics["written_bytes"]),
-            ) {
-                (Some(wa), Some(wb)) => wa == wb,
-                _ => true,
-            }
-        }
-        _ => false,
-    }
-}
-
-fn alias_rank(d: &Disk) -> (u8, u8, usize, u8) {
-    (
-        u8::from(!d.read_incomplete),
-        u8::from(d.health.percent.is_some()),
-        d.smart.len(),
-        u8::from(!d.device.starts_with("/dev/csmi")),
-    )
-}
-
-pub fn deduplicate_live_aliases(pairs: Vec<(Disk, Value)>) -> Result<Vec<(Disk, Value)>, String> {
-    deduplicate_live_aliases_lang(pairs, false)
-}
-
-fn split_nvme_ns(dev: &str) -> Option<(&str, u32)> {
-    let leaf = dev.rsplit(['/', '\\']).next()?;
-    let rest = leaf.strip_prefix("nvme")?;
-    let (ctrl, ns) = rest.split_once('n')?;
-    if ctrl.is_empty()
-        || !ctrl.bytes().all(|b| b.is_ascii_digit())
-        || ns.is_empty()
-        || !ns.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    Some((ctrl, ns.parse().ok()?))
-}
-
-fn is_same_nvme_controller_different_ns(dev_a: &str, dev_b: &str) -> bool {
-    matches!(
-        (split_nvme_ns(dev_a), split_nvme_ns(dev_b)),
-        (Some((c1, n1)), Some((c2, n2))) if c1 == c2 && n1 != n2
-    )
-}
-
-pub fn deduplicate_live_aliases_lang(
-    pairs: Vec<(Disk, Value)>,
-    en: bool,
-) -> Result<Vec<(Disk, Value)>, String> {
-    let mut kept: Vec<(Disk, Value)> = Vec::new();
-    for (mut disk, snapshot) in pairs {
-        if let Some(idx) = kept.iter().position(|(existing, _)| existing.id == disk.id) {
-            if is_same_physical_alias(&kept[idx].0, &disk) {
-                if alias_rank(&disk) > alias_rank(&kept[idx].0) {
-                    kept[idx] = (disk, snapshot);
-                }
-            } else if disk.protocol.as_deref() == Some("NVMe")
-                && kept[idx].0.protocol.as_deref() == Some("NVMe")
-                && disk.firmware == kept[idx].0.firmware
-                && disk.model == kept[idx].0.model
-                && disk.device != kept[idx].0.device
-                && is_same_nvme_controller_different_ns(&kept[idx].0.device, &disk.device)
-            {
-                // Multi-namespace NVMe drives on the same controller share serial/model/firmware;
-                // disambiguate by device leaf (e.g. nvme0n1 vs nvme0n2).
-                let leaf = disk
-                    .device
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or(&disk.device);
-                disk.id = format!("{}-{leaf}", disk.id);
-                kept.push((disk, snapshot));
-            } else {
-                return Err(
-                    crate::i18n::pick(en, "Tekrarlanan SMART disk kimliği bulundu; belirsiz ölçümler geçmişe yazılmadı.", "Duplicate SMART drive identity found; ambiguous measurements were not written to history.")
-                        .into(),
-                );
-            }
-        } else {
-            kept.push((disk, snapshot));
-        }
-    }
-    Ok(kept)
-}
-
-pub fn format_probe_failures(
-    device_errors: &[(String, String)],
-    scan_notes: &[String],
-) -> Vec<String> {
-    let mut grouped: Vec<(Vec<String>, String)> = Vec::new();
-    let mut seen_errors: HashSet<&str> = HashSet::new();
-    for (dev, err) in device_errors {
-        seen_errors.insert(err.as_str());
-        if let Some((devs, _)) = grouped.iter_mut().find(|(_, existing)| existing == err) {
-            if !devs.iter().any(|d| d == dev) {
-                devs.push(dev.clone());
-            }
-        } else {
-            grouped.push((vec![dev.clone()], err.clone()));
-        }
-    }
-    let mut out: Vec<String> = grouped
-        .into_iter()
-        .map(|(devs, err)| format!("{}: {err}", devs.join(", ")))
-        .collect();
-    for note in scan_notes {
-        if !seen_errors.contains(note.as_str()) && !out.iter().any(|existing| existing == note) {
-            out.push(note.clone());
-        }
-    }
-    out
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-fn inventory_pd_targets(inventory: &Value) -> Vec<(String, Option<String>)> {
-    let mut out = Vec::new();
-    for disk in inventory["disks"].as_array().into_iter().flatten() {
-        if let Some(num) = disk["number"].as_u64() {
-            let name = format!("/dev/pd{num}");
-            if !out.iter().any(|(existing, _)| existing == &name) {
-                out.push((name, None));
-            }
-        }
-    }
-    out
-}
-
-fn usb_target_for_device(inventory: &Value, dev_name: &str) -> UsbProbeTarget {
-    for disk in inventory["disks"].as_array().into_iter().flatten() {
-        let matches_path = disk["device_path"].as_str() == Some(dev_name);
-        let matches_pd = disk["number"]
-            .as_u64()
-            .is_some_and(|n| format!("/dev/pd{n}") == dev_name);
-        if matches_path || matches_pd {
-            return UsbProbeTarget::new(
-                dev_name,
-                disk["bus_type"].as_u64() == Some(7),
-                disk["usb_id"].as_str(),
-                disk["serial"]
-                    .as_str()
-                    .or_else(|| disk["nvme_serial"].as_str()),
-                disk["model"]
-                    .as_str()
-                    .or_else(|| disk["nvme_model"].as_str()),
-            );
-        }
-    }
-    UsbProbeTarget::new(dev_name, false, None, None, None)
-}
-
-#[cfg(target_os = "linux")]
-fn append_missed_usb_targets(targets: &mut Vec<(String, Option<String>)>, inventory: &Value) {
-    for disk in inventory["disks"].as_array().into_iter().flatten() {
-        if disk["bus_type"].as_u64() != Some(7) {
-            continue;
-        }
-        if let Some(dev_path) = disk["device_path"].as_str() {
-            if !targets.iter().any(|(existing, _)| existing == dev_path) {
-                targets.push((dev_path.to_owned(), None));
-            }
-        }
-    }
-}
-
 struct CoreSmartRunner<'a> {
     smartctl: &'a std::path::Path,
     stop: &'a AtomicBool,
@@ -375,7 +105,7 @@ pub struct Core {
     pub portable: AtomicBool,
     pub language: Mutex<String>,
     busy: Arc<(Mutex<bool>, Condvar)>,
-    source_key: String,
+    pub(super) source_key: String,
     wake: (Mutex<bool>, Condvar),
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -434,23 +164,6 @@ impl Core {
             wake: (Mutex::new(false), Condvar::new()),
             workers: Mutex::new(Vec::new()),
         }))
-    }
-
-    pub fn is_portable(&self) -> bool {
-        self.portable.load(Ordering::SeqCst)
-    }
-
-    pub fn set_portable(&self, enabled: bool) {
-        self.portable.store(enabled, Ordering::SeqCst);
-    }
-
-    pub fn is_en(&self) -> bool {
-        lock(&self.language).as_str() == "en"
-    }
-
-    /// Picks the Turkish or English text for the active UI language.
-    pub fn t<'a>(&self, tr: &'a str, en: &'a str) -> &'a str {
-        crate::i18n::pick(self.is_en(), tr, en)
     }
 
     pub fn reserve(&self) -> Result<Permit, String> {
@@ -1148,42 +861,6 @@ impl Core {
         }
     }
 
-    pub fn history(&self, id: &str) -> Result<Value, String> {
-        lock(&self.store).history(id, &self.source_key)
-    }
-    pub fn events(&self, id: Option<&str>) -> Result<Value, String> {
-        lock(&self.store).events(id, &self.source_key)
-    }
-    pub fn saved_jobs(&self, kind: &str, id: Option<&str>) -> Result<Value, String> {
-        let mut jobs = lock(&self.store).jobs(kind, id)?;
-        if kind == "recovery" {
-            for job in jobs.as_array_mut().into_iter().flatten() {
-                if let Some(items) = job.get_mut("recovery_items") {
-                    crate::recovery::annotate_recovery_file_kinds(items);
-                }
-            }
-        }
-        Ok(jobs)
-    }
-    pub fn health_forecast(&self, id: &str) -> Result<Value, String> {
-        let disk = self
-            .disks()?
-            .into_iter()
-            .find(|d| d.id == id)
-            .ok_or(self.t("Disk bulunamadı.", "Drive not found."))?;
-        let history = self.history(id)?;
-        let rows = history.as_array().map(Vec::as_slice).unwrap_or(&[]);
-        Ok(model::compute_health_forecast(&disk, rows))
-    }
-    pub fn surface_checkpoint(&self, id: &str) -> Result<Option<Value>, String> {
-        Ok(lock(&self.store)
-            .get_surface_checkpoint(id)?
-            .map(|v| crate::surface_heal::checkpoint_summary(&v)))
-    }
-    pub fn clear_surface_checkpoint(&self, id: &str) -> Result<(), String> {
-        lock(&self.store).clear_surface_checkpoint(id)
-    }
-
     pub fn live_disk(&self, id: &str) -> Result<Disk, String> {
         let data = lock(&self.data);
         if self.config.snapshot_dir.is_some() || data["stale"] != false {
@@ -1231,11 +908,7 @@ impl Core {
             return Err(if self.is_en() {
                 format!("Read-Only Guard is active ({action} blocked). Unlock write protection from the top bar or Settings.")
             } else {
-                if self.is_en() {
-                    format!("Read-Only Guard is active ({action} blocked). Unlock write protection from the top bar or Settings.")
-                } else {
-                    format!("Salt-okunur koruma etkin ({action} engellendi). Yazma kilidini üst çubuktan veya Ayarlar'dan açın.")
-                }
+                format!("Salt-okunur koruma etkin ({action} engellendi). Yazma kilidini üst çubuktan veya Ayarlar'dan açın.")
             });
         }
         Ok(())
@@ -1603,174 +1276,6 @@ impl Core {
         json!({"status":"read","logs":logs,"note":crate::i18n::pick(en, "Günlük okuması test başlatmaz. Desteklenmeyen komutlar hata günlüğü sayısını artırabilir.", "Reading logs does not start a test. Unsupported commands may increment the error log counter.")})
     }
 
-    pub fn set_minimise(&self, enabled: bool) -> Result<(), String> {
-        self.set_preferences(enabled, None, None, None)
-    }
-
-    fn write_preferences(&self) -> Result<(), String> {
-        let mode = if self.strict_health.load(Ordering::SeqCst) {
-            "strict"
-        } else {
-            "default"
-        };
-        let minimise = self.minimise_to_tray.load(Ordering::SeqCst);
-        let read_only_guard = self.read_only_guard.load(Ordering::SeqCst);
-        let auto_check_updates = self.auto_check_updates.load(Ordering::SeqCst);
-        let lang = lock(&self.language).clone();
-        std::fs::create_dir_all(&self.config.data_dir).map_err(|e| e.to_string())?;
-        let temp = self.config.data_dir.join("preferences.json.tmp");
-        std::fs::write(
-            &temp,
-            json!({
-                "minimise_to_tray": minimise,
-                "health_mode": mode,
-                "read_only_guard": read_only_guard,
-                "auto_check_updates": auto_check_updates,
-                "language": lang
-            })
-            .to_string(),
-        )
-        .map_err(|e| e.to_string())?;
-        std::fs::rename(&temp, self.config.data_dir.join("preferences.json"))
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    pub fn set_preferences(
-        &self,
-        minimise: bool,
-        health_mode: Option<&str>,
-        language: Option<&str>,
-        read_only_guard: Option<bool>,
-    ) -> Result<(), String> {
-        let mode = match health_mode {
-            Some("strict") => "strict",
-            Some("default") => "default",
-            _ => {
-                if self.strict_health.load(Ordering::SeqCst) {
-                    "strict"
-                } else {
-                    "default"
-                }
-            }
-        };
-        if let Some(lang) = language {
-            let normalized = if lang == "en" { "en" } else { "tr" };
-            *lock(&self.language) = normalized.to_owned();
-        }
-        let new_strict = mode == "strict";
-        let changed_strict = self.strict_health.swap(new_strict, Ordering::SeqCst) != new_strict;
-        self.minimise_to_tray.store(minimise, Ordering::SeqCst);
-        if let Some(ro) = read_only_guard {
-            self.read_only_guard.store(ro, Ordering::SeqCst);
-        }
-        self.write_preferences()?;
-        if changed_strict {
-            self.refresh();
-        }
-        Ok(())
-    }
-
-    pub fn set_auto_check_updates(&self, enabled: bool) -> Result<(), String> {
-        self.auto_check_updates.store(enabled, Ordering::SeqCst);
-        self.write_preferences()
-    }
-
-    pub fn find_recovery_item(
-        &self,
-        job_id: &str,
-        item_id: &str,
-    ) -> Result<(String, Value), String> {
-        let current = lock(&self.job).clone();
-        if current["id"] == job_id {
-            let job_letter = current["letter"].as_str().unwrap_or("").to_owned();
-            if let Some(item) = current["recovery_items"]
-                .as_array()
-                .and_then(|arr| arr.iter().find(|i| i["id"] == item_id))
-            {
-                let letter = item["source_letter"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or(job_letter);
-                return Ok((letter, item.clone()));
-            }
-        }
-        let saved = lock(&self.store).jobs("recovery", None)?;
-        for job in saved.as_array().into_iter().flatten() {
-            if job["id"] == job_id {
-                let job_letter = job["letter"].as_str().unwrap_or("").to_owned();
-                if let Some(item) = job["recovery_items"]
-                    .as_array()
-                    .and_then(|arr| arr.iter().find(|i| i["id"] == item_id))
-                {
-                    let letter = item["source_letter"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .unwrap_or(job_letter);
-                    return Ok((letter, item.clone()));
-                }
-            }
-        }
-        Err(self
-            .t(
-                "Kurtarılacak dosya kaydı bulunamadı; taramayı yenileyin.",
-                "Recovery item record not found; run the scan again.",
-            )
-            .into())
-    }
-
-    pub fn find_recovery_job(&self, job_id: &str) -> Result<Value, String> {
-        let current = lock(&self.job).clone();
-        if current["id"] == job_id && current["kind"] == "recovery" {
-            return Ok(current);
-        }
-        let saved = lock(&self.store).jobs("recovery", None)?;
-        for job in saved.as_array().into_iter().flatten() {
-            if job["id"] == job_id {
-                return Ok(job.clone());
-            }
-        }
-        Err(self
-            .t(
-                "Kurtarma taraması kaydı bulunamadı; taramayı yenileyin.",
-                "Recovery scan record not found; run the scan again.",
-            )
-            .into())
-    }
-
-    pub fn preview_recovered_item(&self, job_id: &str, item_id: &str) -> Result<Value, String> {
-        let job = self.find_recovery_job(job_id)?;
-        crate::recovery::preview_item(&job, item_id)
-    }
-
-    pub fn restore_recovered_batch_to(
-        &self,
-        job_id: &str,
-        item_ids: &[String],
-        dest_dir: &std::path::Path,
-    ) -> Result<Value, String> {
-        if self.config.snapshot_dir.is_some() || lock(&self.data)["source"] == "replay" {
-            return Err(self
-                .t(
-                    "Kayıt modunda toplu dosya kurtarma kapalıdır.",
-                    "Batch file recovery is disabled in replay mode.",
-                )
-                .into());
-        }
-        if item_ids.is_empty() {
-            return Err(self
-                .t(
-                    "Toplu kurtarma için en az bir dosya seçin.",
-                    "Select at least one file for batch recovery.",
-                )
-                .into());
-        }
-        let job = self.find_recovery_job(job_id)?;
-        crate::recovery::restore_batch(&job, item_ids, dest_dir)
-    }
-
     pub fn optimize_action(&self, req: OptimizeRequest) -> Result<Value, String> {
         let result = crate::optimize::execute(self, &req)?;
         if req.action != "query_op_bounds" && self.refresh_now().is_err() {
@@ -1781,612 +1286,6 @@ impl Core {
 
     pub fn optimizations(&self) -> Result<Value, String> {
         lock(&self.store).list_optimizations()
-    }
-
-    pub fn list_tier_moves(&self) -> Result<Value, String> {
-        lock(&self.store).list_tier_moves()
-    }
-
-    fn volume_matches(v_letter: &str, expected: &str) -> bool {
-        if expected.starts_with('/') {
-            v_letter == expected
-        } else {
-            v_letter.eq_ignore_ascii_case(expected)
-        }
-    }
-
-    fn resolve_source_volume(disk: &Disk, source_path: &str) -> Option<String> {
-        let trimmed = source_path.trim();
-        let bytes = trimmed.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && (bytes[2] == b'\\' || bytes[2] == b'/')
-        {
-            return Some((bytes[0] as char).to_ascii_uppercase().to_string());
-        }
-        if trimmed.starts_with('/') {
-            let best = disk
-                .volumes
-                .iter()
-                .filter_map(|v| v["letter"].as_str())
-                .filter(|mp| {
-                    *mp == "/"
-                        || trimmed == *mp
-                        || trimmed
-                            .strip_prefix(mp)
-                            .is_some_and(|rest| rest.starts_with('/'))
-                })
-                .max_by_key(|mp| mp.len());
-            if let Some(mp) = best {
-                return Some(mp.to_owned());
-            }
-            return crate::dev_workspace::drive_letter(trimmed);
-        }
-        None
-    }
-
-    pub fn analyze_storage_tiering(&self, disk_id: &str, letter: &str) -> Result<Value, String> {
-        let clean_letter = platform::normalize_volume_id(letter);
-        let disks = self.disks()?;
-        let selected = disks
-            .iter()
-            .find(|d| d.id == disk_id)
-            .ok_or(self.t("Disk bulunamadı.", "Drive not found."))?;
-        let active_moves = lock(&self.store)
-            .list_tier_moves()?
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        if self.config.snapshot_dir.is_some() || lock(&self.data)["source"] == "replay" {
-            let replay_letter = if platform::is_valid_volume_id(&clean_letter) {
-                clean_letter.as_str()
-            } else {
-                ""
-            };
-            return Ok(crate::tiering::analyze_volume_replay(
-                &disks,
-                selected,
-                replay_letter,
-                &active_moves,
-            ));
-        }
-        if !platform::is_valid_volume_id(&clean_letter) {
-            return Err(self
-                .t(
-                    "Geçersiz bölüm/bağlama noktası.",
-                    "Invalid volume identifier.",
-                )
-                .into());
-        }
-        if !selected.volumes.iter().any(|v| {
-            v["letter"]
-                .as_str()
-                .is_some_and(|l| Self::volume_matches(l, &clean_letter))
-        }) {
-            return Err(self
-                .t(
-                    "Seçilen bölüm bu diske ait değil.",
-                    "The selected volume does not belong to this drive.",
-                )
-                .into());
-        }
-        crate::tiering::analyze_volume(&disks, selected, &clean_letter, &active_moves)
-    }
-
-    pub fn relocate_tier_item(
-        &self,
-        disk_id: &str,
-        source_path: &str,
-        target_letter: &str,
-        direction: &str,
-        confirmation: &str,
-    ) -> Result<Value, String> {
-        let clean_target = platform::normalize_volume_id(target_letter);
-        if !platform::is_valid_volume_id(&clean_target) {
-            return Err(self
-                .t(
-                    "Geçersiz hedef bölüm/bağlama noktası.",
-                    "Invalid target volume identifier.",
-                )
-                .into());
-        }
-        if !matches!(direction, "to_hdd" | "to_ssd" | "to_archive") {
-            return Err(self
-                .t(
-                    "Geçersiz katmanlama yönü (to_hdd, to_ssd veya to_archive olmalı).",
-                    "Invalid tiering direction (must be to_hdd, to_ssd, or to_archive).",
-                )
-                .into());
-        }
-        let expected = format!("tier_relocate:{disk_id}:{clean_target}");
-        if confirmation != expected {
-            return Err(self
-                .t(
-                    "Katmanlama taşıması için açık onay gerekli.",
-                    "Explicit confirmation is required for tier relocation.",
-                )
-                .into());
-        }
-        let disk = self.live_disk(disk_id)?;
-        self.require_write_unlocked("tier_relocate")?;
-        #[cfg(windows)]
-        if !platform::is_admin() {
-            return Err(
-                self.t("Katmanlama taşıması ve NTFS Junction oluşturma için Yönetici yetkisi gereklidir.", "Administrator rights are required for tier relocation and NTFS Junction creation.")
-                    .into(),
-            );
-        }
-        let src_letter = Self::resolve_source_volume(&disk, source_path).ok_or_else(|| {
-            self.t(
-                "Geçersiz kaynak dosya/klasör yolu.",
-                "Invalid source file/folder path.",
-            )
-            .to_owned()
-        })?;
-        if !disk.volumes.iter().any(|v| {
-            v["letter"]
-                .as_str()
-                .is_some_and(|l| Self::volume_matches(l, &src_letter))
-        }) {
-            return Err(self
-                .t(
-                    "Kaynak yol seçilen diske ait değil.",
-                    "The source path does not belong to the selected drive.",
-                )
-                .into());
-        }
-        let all_disks = self.disks()?;
-        let target_disk = all_disks
-            .iter()
-            .find(|d| {
-                d.id != disk.id
-                    && d.volumes.iter().any(|v| {
-                        v["letter"]
-                            .as_str()
-                            .is_some_and(|l| Self::volume_matches(l, &clean_target))
-                    })
-            })
-            .ok_or(self.t(
-                "Hedef bölüm başka bir canlı diskte doğrulanamadı.",
-                "The target volume could not be verified on another live drive.",
-            ))?;
-        if direction == "to_hdd" && target_disk.kind != "HDD" {
-            return Err(self
-                .t(
-                    "Soğuk veri taşıma hedefi bir HDD bölümü olmalıdır.",
-                    "The cold-data target must be an HDD volume.",
-                )
-                .into());
-        }
-        if direction == "to_ssd" && !crate::tiering::is_ssd_disk(target_disk) {
-            return Err(self
-                .t(
-                    "Sıcak veri terfi hedefi bir SSD bölümü olmalıdır.",
-                    "The hot-data promotion target must be an SSD volume.",
-                )
-                .into());
-        }
-        if direction == "to_archive"
-            && target_disk.kind != "HDD"
-            && !crate::tiering::is_ssd_disk(target_disk)
-        {
-            return Err(self
-                .t(
-                    "Arşiv hedefi geçerli bir HDD veya SSD bölümü olmalıdır.",
-                    "The archive target must be a valid HDD or SSD volume.",
-                )
-                .into());
-        }
-        let job_id = uuid::Uuid::new_v4().simple().to_string();
-        let rec = {
-            let _permit = self.reserve()?;
-            self.job_cancel.store(false, Ordering::SeqCst);
-            *lock(&self.job) = json!({
-                "id": job_id,
-                "kind": "tier_relocate",
-                "disk_id": disk.id,
-                "model": disk.model,
-                "letter": src_letter,
-                "options": { "direction": direction, "target_letter": clean_target },
-                "status": "running",
-                "phase": self.t("Dosyalar kopyalanıyor (SHA-256 doğrulama)", "Copying files (SHA-256 verification)"),
-                "progress": 0,
-                "completed": 0,
-                "total": 100,
-                "results": [],
-                "blocks": [],
-                "summary": {},
-                "damaged_files": [],
-                "read_bytes": 0,
-                "write_bytes": 0,
-                "prepared_bytes": 0,
-                "started_at": Utc::now().to_rfc3339(),
-                "finished_at": null,
-                "error": null,
-                "cleanup_error": null
-            });
-            let outcome = (|| -> Result<Value, String> {
-                let mut on_progress =
-                    |done: u64, total: u64, read_b: u64, write_b: u64, phase: &str| {
-                        let pct = ((done.saturating_mul(99)) / total.max(1)).min(99);
-                        let mut job = lock(&self.job);
-                        job["progress"] = json!(pct);
-                        job["completed"] = json!(pct);
-                        job["phase"] = json!(phase);
-                        job["read_bytes"] = json!(read_b);
-                        job["write_bytes"] = json!(write_b);
-                    };
-                let rec = crate::tiering::relocate_item_with_progress(
-                    std::path::Path::new(source_path),
-                    &clean_target,
-                    direction,
-                    &self.job_cancel,
-                    &mut on_progress,
-                )?;
-                lock(&self.store).record_tier_move(&rec)?;
-                Ok(rec)
-            })();
-            match &outcome {
-                Ok(rec) => {
-                    let mut job = lock(&self.job);
-                    job["status"] = json!("completed");
-                    job["phase"] = json!(self.t("Tamamlandı", "Completed"));
-                    job["progress"] = json!(100);
-                    job["completed"] = json!(100);
-                    job["cleanup_error"] = rec["cleanup_warning"].clone();
-                    job["finished_at"] = json!(Utc::now().to_rfc3339());
-                }
-                Err(e) => {
-                    let cancelled = e == crate::process::CANCELLED;
-                    let mut job = lock(&self.job);
-                    job["status"] = json!(if cancelled { "cancelled" } else { "failed" });
-                    job["phase"] = json!(if cancelled {
-                        self.t("İptal edildi", "Cancelled")
-                    } else {
-                        self.t("Tamamlanamadı", "Failed")
-                    });
-                    job["error"] = json!(e);
-                    job["finished_at"] = json!(Utc::now().to_rfc3339());
-                }
-            }
-            outcome?
-        };
-        if self.refresh_now().is_err() {
-            self.refresh();
-        }
-        Ok(rec)
-    }
-
-    pub fn rollback_tier_move(&self, move_id: &str, confirmation: &str) -> Result<Value, String> {
-        if move_id.trim().is_empty() {
-            return Err(self
-                .t("Taşıma kaydı kimliği eksik.", "Move record ID is missing.")
-                .into());
-        }
-        let expected = format!("tier_rollback:{move_id}");
-        if confirmation != expected {
-            return Err(self
-                .t(
-                    "Geri alma işlemi için açık onay gerekli.",
-                    "Explicit confirmation is required for rollback.",
-                )
-                .into());
-        }
-        {
-            let data = lock(&self.data);
-            if self.config.snapshot_dir.is_some()
-                || data["source"] == "replay"
-                || data["stale"] != false
-            {
-                return Err(
-                    self.t("İşlem için güncel canlı disk kimliği gerekli; kayıt modunda kapalıdır.", "A current live drive identity is required for this operation; it is disabled in replay mode.").into(),
-                );
-            }
-        }
-        self.require_write_unlocked("tier_rollback")?;
-        if !platform::is_admin() {
-            return Err(self
-                .t(
-                    "Taşımayı geri almak için Yönetici yetkisi gereklidir.",
-                    "Administrator rights are required to roll back a move.",
-                )
-                .into());
-        }
-        let rec = lock(&self.store).get_tier_move(move_id)?.ok_or(self.t(
-            "Geri alınacak taşıma kaydı bulunamadı.",
-            "The move record to roll back was not found.",
-        ))?;
-        let job_id = uuid::Uuid::new_v4().simple().to_string();
-        let src_letter = rec["source_letter"].as_str().unwrap_or("").to_owned();
-        let item_label = std::path::Path::new(
-            rec["source_path"]
-                .as_str()
-                .unwrap_or(self.t("Katmanlama", "Tiering")),
-        )
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| self.t("Katmanlama", "Tiering").into());
-        let res = {
-            let _permit = self.reserve()?;
-            self.job_cancel.store(false, Ordering::SeqCst);
-            *lock(&self.job) = json!({
-                "id": job_id,
-                "kind": "tier_rollback",
-                "disk_id": "",
-                "model": item_label,
-                "letter": src_letter,
-                "options": { "move_id": move_id },
-                "status": "running",
-                "phase": self.t("Özgün konuma geri kopyalanıyor (SHA-256 doğrulama)", "Copying back to the original location (SHA-256 verification)"),
-                "progress": 0,
-                "completed": 0,
-                "total": 100,
-                "results": [],
-                "blocks": [],
-                "summary": {},
-                "damaged_files": [],
-                "read_bytes": 0,
-                "write_bytes": 0,
-                "prepared_bytes": 0,
-                "started_at": Utc::now().to_rfc3339(),
-                "finished_at": null,
-                "error": null,
-                "cleanup_error": null
-            });
-            let outcome = (|| -> Result<Value, String> {
-                let mut on_progress =
-                    |done: u64, total: u64, read_b: u64, write_b: u64, phase: &str| {
-                        let pct = ((done.saturating_mul(99)) / total.max(1)).min(99);
-                        let mut job = lock(&self.job);
-                        job["progress"] = json!(pct);
-                        job["completed"] = json!(pct);
-                        job["phase"] = json!(phase);
-                        job["read_bytes"] = json!(read_b);
-                        job["write_bytes"] = json!(write_b);
-                    };
-                let res = crate::tiering::rollback_move_with_progress(
-                    &rec,
-                    &self.job_cancel,
-                    &mut on_progress,
-                )?;
-                lock(&self.store).delete_tier_move(move_id)?;
-                Ok(res)
-            })();
-            match &outcome {
-                Ok(res) => {
-                    let mut job = lock(&self.job);
-                    job["status"] = json!("completed");
-                    job["phase"] = json!(self.t("Tamamlandı", "Completed"));
-                    job["progress"] = json!(100);
-                    job["completed"] = json!(100);
-                    job["cleanup_error"] = res["cleanup_warning"].clone();
-                    job["finished_at"] = json!(Utc::now().to_rfc3339());
-                }
-                Err(e) => {
-                    let cancelled = e == crate::process::CANCELLED;
-                    let mut job = lock(&self.job);
-                    job["status"] = json!(if cancelled { "cancelled" } else { "failed" });
-                    job["phase"] = json!(if cancelled {
-                        self.t("İptal edildi", "Cancelled")
-                    } else {
-                        self.t("Tamamlanamadı", "Failed")
-                    });
-                    job["error"] = json!(e);
-                    job["finished_at"] = json!(Utc::now().to_rfc3339());
-                }
-            }
-            outcome?
-        };
-        if self.refresh_now().is_err() {
-            self.refresh();
-        }
-        Ok(res)
-    }
-
-    pub fn analyze_space_with_options(
-        &self,
-        path: &str,
-        options: crate::space_map::SpaceScanOptions,
-    ) -> Result<Value, String> {
-        let trimmed = path.trim();
-        if trimmed.is_empty() {
-            return Err("Path cannot be empty.".into());
-        }
-        let report = crate::space_map::analyze_space(std::path::Path::new(trimmed), options)?;
-        serde_json::to_value(report).map_err(|e| e.to_string())
-    }
-
-    pub fn analyze_space_breakdown(
-        &self,
-        path: &str,
-        max_depth: usize,
-        top_limit: usize,
-        same_filesystem: bool,
-    ) -> Result<Value, String> {
-        self.analyze_space_with_options(
-            path,
-            crate::space_map::SpaceScanOptions {
-                max_depth,
-                top_limit,
-                same_filesystem,
-                ..Default::default()
-            },
-        )
-    }
-
-    pub fn analyze_dev_workspace(
-        &self,
-        disk_id: &str,
-        letter: &str,
-        custom_root: Option<&str>,
-    ) -> Result<Value, String> {
-        let clean_letter = platform::normalize_volume_id(letter);
-        let disks = self.disks()?;
-        let selected = disks
-            .iter()
-            .find(|d| d.id == disk_id)
-            .ok_or(self.t("Disk bulunamadı.", "Drive not found."))?;
-        if self.config.snapshot_dir.is_some() || lock(&self.data)["source"] == "replay" {
-            let replay_letter = if platform::is_valid_volume_id(&clean_letter) {
-                clean_letter.as_str()
-            } else {
-                ""
-            };
-            return Ok(crate::dev_workspace::analyze_dev_workspace_replay(
-                &disks,
-                selected,
-                replay_letter,
-            ));
-        }
-        if !platform::is_valid_volume_id(&clean_letter) {
-            return Err(self
-                .t(
-                    "Geçersiz bölüm/bağlama noktası.",
-                    "Invalid volume identifier.",
-                )
-                .into());
-        }
-        if !selected.volumes.iter().any(|v| {
-            v["letter"]
-                .as_str()
-                .is_some_and(|l| Self::volume_matches(l, &clean_letter))
-        }) {
-            return Err(self
-                .t(
-                    "Seçilen bölüm bu diske ait değil.",
-                    "The selected volume does not belong to this drive.",
-                )
-                .into());
-        }
-        crate::dev_workspace::analyze_dev_workspace(&disks, selected, &clean_letter, custom_root)
-    }
-
-    pub fn clean_dev_artifact(
-        &self,
-        disk_id: &str,
-        artifact_path: &str,
-        confirmation: &str,
-    ) -> Result<Value, String> {
-        let path_str = artifact_path.trim();
-        if path_str.is_empty() {
-            return Err(self
-                .t(
-                    "Temizlenecek klasör yolu eksik.",
-                    "The folder path to clean is missing.",
-                )
-                .into());
-        }
-        let expected = crate::dev_workspace::clean_token(disk_id, path_str);
-        if confirmation != expected {
-            return Err(self
-                .t(
-                    "Geliştirici yük temizliği için açık onay anahtarı eksik veya hatalı.",
-                    "The confirmation key for developer cleanup is missing or invalid.",
-                )
-                .into());
-        }
-        let disk = self.live_disk(disk_id)?;
-        self.require_write_unlocked("dev_clean")?;
-        let src_letter = Self::resolve_source_volume(&disk, path_str).ok_or_else(|| {
-            self.t(
-                "Geçersiz temizlik klasör yolu.",
-                "Invalid cleanup folder path.",
-            )
-            .to_owned()
-        })?;
-        if !disk.volumes.iter().any(|v| {
-            v["letter"]
-                .as_str()
-                .is_some_and(|l| Self::volume_matches(l, &src_letter))
-        }) {
-            return Err(self
-                .t(
-                    "Temizlenecek klasör seçilen diske ait değil.",
-                    "The folder to clean does not belong to the selected drive.",
-                )
-                .into());
-        }
-        let path = std::path::Path::new(path_str);
-        crate::dev_workspace::validate_cleanable_dev_path(
-            path,
-            &crate::tiering::is_forbidden_path,
-        )?;
-        let job_id = uuid::Uuid::new_v4().simple().to_string();
-        let res = {
-            let _permit = self.reserve()?;
-            self.job_cancel.store(false, Ordering::SeqCst);
-            *lock(&self.job) = json!({
-                "id": job_id,
-                "kind": "dev_clean",
-                "disk_id": disk.id,
-                "model": disk.model,
-                "letter": src_letter,
-                "options": { "path": path_str },
-                "status": "running",
-                "phase": self.t("Yeniden üretilebilir derleme / önbellek dosyaları temizleniyor", "Cleaning rebuildable build / cache files"),
-                "progress": 10,
-                "completed": 10,
-                "total": 100,
-                "results": [],
-                "blocks": [],
-                "summary": {},
-                "damaged_files": [],
-                "read_bytes": 0,
-                "write_bytes": 0,
-                "prepared_bytes": 0,
-                "started_at": Utc::now().to_rfc3339(),
-                "finished_at": null,
-                "error": null,
-                "cleanup_error": null
-            });
-            let outcome = {
-                let mut on_progress = |files: u64, freed: u64| {
-                    let mut job = lock(&self.job);
-                    job["phase"] = json!(if self.is_en() {
-                        format!("{files} files cleaned")
-                    } else {
-                        format!("{files} dosya temizlendi")
-                    });
-                    job["write_bytes"] = json!(freed);
-                    job["progress"] = json!(55);
-                    job["completed"] = json!(55);
-                };
-                crate::dev_workspace::clean_dev_artifact_checked(
-                    path,
-                    &self.job_cancel,
-                    &mut on_progress,
-                )
-            };
-            match &outcome {
-                Ok(res) => {
-                    let mut job = lock(&self.job);
-                    job["status"] = json!("completed");
-                    job["phase"] = json!(self.t("Tamamlandı", "Completed"));
-                    job["progress"] = json!(100);
-                    job["completed"] = json!(100);
-                    job["write_bytes"] = res["freed_bytes"].clone();
-                    job["finished_at"] = json!(Utc::now().to_rfc3339());
-                }
-                Err(e) => {
-                    let cancelled = e == crate::process::CANCELLED;
-                    let mut job = lock(&self.job);
-                    job["status"] = json!(if cancelled { "cancelled" } else { "failed" });
-                    job["phase"] = json!(if cancelled {
-                        self.t("İptal edildi", "Cancelled")
-                    } else {
-                        self.t("Tamamlanamadı", "Failed")
-                    });
-                    job["error"] = json!(e);
-                    job["finished_at"] = json!(Utc::now().to_rfc3339());
-                }
-            }
-            outcome?
-        };
-        if self.refresh_now().is_err() {
-            self.refresh();
-        }
-        Ok(res)
     }
 
     pub fn shutdown(&self) {
@@ -2532,6 +1431,96 @@ mod tests {
         assert_eq!(val["deduplicated_bytes"], 4096);
         assert_eq!(val["category_filter"], "media");
         assert_eq!(val["min_file_bytes"], 1024);
+
+        core.shutdown();
+    }
+
+    #[test]
+    fn resolve_source_volume_strips_windows_verbatim_prefix() {
+        let mut disk = model::normalise(&json!({}));
+        disk.volumes = vec![json!({"letter": "/"}), json!({"letter": "/mnt/data"})];
+
+        assert_eq!(
+            Core::resolve_source_volume(&disk, r"C:\App\bin"),
+            Some("C".into())
+        );
+        assert_eq!(
+            Core::resolve_source_volume(&disk, r"\\?\d:\Data\file.bin"),
+            Some("D".into())
+        );
+        assert_eq!(
+            Core::resolve_source_volume(&disk, r"\\?\UNC\server\share\file"),
+            None
+        );
+        assert_eq!(
+            Core::resolve_source_volume(&disk, "/mnt/data/projects/foo"),
+            Some("/mnt/data".into())
+        );
+        assert_eq!(Core::resolve_source_volume(&disk, "relative/path"), None);
+    }
+
+    #[test]
+    fn write_preferences_uses_unique_temp_and_cleans_up_on_rename_error() {
+        let ok_dir = tempfile::tempdir().unwrap();
+        let ok_core = Core::new(Config {
+            smartctl: PathBuf::from("smartctl"),
+            data_dir: ok_dir.path().to_path_buf(),
+            snapshot_dir: None,
+        })
+        .unwrap();
+        ok_core.set_auto_check_updates(false).unwrap();
+        assert!(ok_dir.path().join("preferences.json").is_file());
+        let ok_tmps: Vec<_> = std::fs::read_dir(ok_dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(ok_tmps.is_empty());
+        ok_core.shutdown();
+
+        let err_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(err_dir.path().join("preferences.json")).unwrap();
+        let err_core = Core::new(Config {
+            smartctl: PathBuf::from("smartctl"),
+            data_dir: err_dir.path().to_path_buf(),
+            snapshot_dir: None,
+        })
+        .unwrap();
+        assert!(err_core.set_auto_check_updates(false).is_err());
+        let err_tmps: Vec<_> = std::fs::read_dir(err_dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(err_tmps.is_empty());
+        err_core.shutdown();
+    }
+
+    #[test]
+    fn require_write_unlocked_respects_language_and_guard_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new(Config {
+            smartctl: PathBuf::from("smartctl"),
+            data_dir: dir.path().to_path_buf(),
+            snapshot_dir: None,
+        })
+        .unwrap();
+
+        core.set_preferences(false, None, Some("en"), Some(true))
+            .unwrap();
+        let en_err = core.require_write_unlocked("benchmark").unwrap_err();
+        assert!(en_err.contains("Read-Only Guard"));
+        assert!(en_err.contains("benchmark"));
+
+        core.set_preferences(false, None, Some("tr"), Some(true))
+            .unwrap();
+        let tr_err = core.require_write_unlocked("benchmark").unwrap_err();
+        assert!(tr_err.contains("Salt-okunur"));
+        assert!(tr_err.contains("benchmark"));
+
+        core.set_preferences(false, None, Some("en"), Some(false))
+            .unwrap();
+        assert!(core.require_write_unlocked("benchmark").is_ok());
 
         core.shutdown();
     }

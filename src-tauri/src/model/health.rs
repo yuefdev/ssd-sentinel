@@ -169,15 +169,11 @@ pub fn health_with_mode(s: &Value, strict: bool) -> Health {
         let mut numerator = 100u128;
         let mut s_count: u64 = 0;
         for (id, weight, cap) in coeffs {
-            let low = match find_unique_attr(rows, id) {
-                Some(row) => {
-                    let Some(v) = low16_raw(row) else {
-                        return h;
-                    };
-                    v
-                }
-                None if id == 196 => 0,
-                None => return h,
+            let Some(row) = find_unique_attr(rows, id) else {
+                return h;
+            };
+            let Some(low) = low16_raw(row) else {
+                return h;
             };
             if id == 5 || id == 198 || (strict && id == 197) {
                 s_count = s_count.saturating_add(u64::from(low));

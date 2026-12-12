@@ -288,12 +288,11 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
             #[cfg(target_os = "linux")]
             {
                 if target_enable {
-                    let _ = crate::platform_linux::fstrim_volume("/");
+                    crate::platform_linux::fstrim_volume("/")?;
                 }
-                let _ =
-                    crate::linux_priv::call(crate::linux_priv::HelperOp::SystemctlFstrimTimer {
-                        enable: target_enable,
-                    });
+                crate::linux_priv::call(crate::linux_priv::HelperOp::SystemctlFstrimTimer {
+                    enable: target_enable,
+                })?;
             }
             if req.value == "rollback" {
                 lock(&core.store).remove_optimization(key)?;
@@ -593,6 +592,30 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
             } else {
                 req.value.clone()
             };
+            let prev_apm = if req.value == "rollback" {
+                String::new()
+            } else {
+                platform::smart(
+                    &core.config.smartctl,
+                    &[
+                        "-g".into(),
+                        "apm".into(),
+                        "-d".into(),
+                        mapped.device_type.clone(),
+                        mapped.device.clone(),
+                    ],
+                    &core.stop,
+                )
+                .ok()
+                .and_then(|v| {
+                    v["ata_smart_data"]["apm_level"]
+                        .as_u64()
+                        .or_else(|| v["apm"]["level"].as_u64())
+                        .filter(|n| (1..=254).contains(n))
+                        .map(|n| n.to_string())
+                })
+                .unwrap_or_else(|| "128".into())
+            };
             let res = platform::smart(
                 &core.config.smartctl,
                 &[
@@ -635,7 +658,7 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
                     &key,
                     &req.target,
                     &format!("HDD APM Seviyesi · {}", mapped.model),
-                    "128",
+                    &prev_apm,
                     &level,
                 )?;
             }
@@ -887,6 +910,7 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
             };
             #[cfg(target_os = "linux")]
             let new_size = {
+                use std::os::unix::{fs::OpenOptionsExt, io::AsRawFd};
                 let (_, _, current_size) = query_linux_bounds(letter)?;
                 let root = platform::volume_root(letter)?;
                 let reserve_name = if is_tail {
@@ -895,10 +919,19 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
                     ".sentinel-op-reserve"
                 };
                 let reserve_file = root.join(reserve_name);
+                if let Ok(m) = std::fs::symlink_metadata(&reserve_file) {
+                    if m.file_type().is_symlink() || !m.file_type().is_file() {
+                        return Err(
+                            "Reserve path is a symlink or non-regular file; aborted.".into()
+                        );
+                    }
+                }
                 let f = std::fs::OpenOptions::new()
                     .write(true)
                     .create(true)
                     .truncate(true)
+                    .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW)
                     .open(&reserve_file)
                     .map_err(|e| {
                         format!(
@@ -906,9 +939,14 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
                             reserve_file.display()
                         )
                     })?;
-                // Allocate metadata reservation cleanly without burning NAND erase cycles.
-                f.set_len(delta)
-                    .map_err(|e| format!("Rezerv boyutu ayarlanamadı: {e}"))?;
+                // Reserve real filesystem blocks via fallocate(2) without burning NAND write cycles.
+                let rc = unsafe { libc::fallocate(f.as_raw_fd(), 0, 0, delta as libc::off_t) };
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    drop(f);
+                    let _ = std::fs::remove_file(&reserve_file);
+                    return Err(format!("Rezerv boyutu ayarlanamadı: {err}"));
+                }
                 let _ = f.sync_all();
                 drop(f);
                 if mapped.kind != "HDD" {
@@ -978,7 +1016,25 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
             #[cfg(windows)]
             let size_max = {
                 let (_size_min, size_max, current_size) = query_partition_bounds(core, letter)?;
-                if size_max <= current_size {
+                let key = if is_tail {
+                    format!("tail:{disk_id}:{letter}")
+                } else {
+                    format!("op:{disk_id}:{letter}")
+                };
+                let recorded_prev = lock(&core.store)
+                    .get_optimization(&key)
+                    .ok()
+                    .flatten()
+                    .and_then(|v| {
+                        v["previous_value"]
+                            .as_str()
+                            .and_then(|s| s.parse::<u64>().ok())
+                    });
+                let target_size = match recorded_prev {
+                    Some(prev) if prev > current_size && prev <= size_max => prev,
+                    _ => size_max,
+                };
+                if target_size <= current_size {
                     return Ok(json!({
                         "status": "already_satisfied",
                         "message": core.t("Bölüm arkasında geri katılabilecek ayrılmamış alan bulunmuyor.", "There is no unallocated space behind the volume that can be merged back.")
@@ -986,10 +1042,10 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
                 }
                 let script = format!(
                     "$ErrorActionPreference='Stop'; \
-                     Resize-Partition -DriveLetter '{letter}' -Size {size_max} -ErrorAction Stop"
+                     Resize-Partition -DriveLetter '{letter}' -Size {target_size} -ErrorAction Stop"
                 );
                 run_ps(core, &script, 180)?;
-                size_max
+                target_size
             };
             #[cfg(target_os = "linux")]
             let size_max = {
@@ -1236,13 +1292,37 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
             let valid_path = crate::dev_workspace::validate_wsl_vhdx_path(&req.target)?;
             #[cfg(target_os = "linux")]
             {
-                let size_before = std::fs::metadata(&valid_path)
-                    .map(|m| m.len())
-                    .map_err(|e| e.to_string())?;
-                if valid_path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("qcow2"))
+                use std::os::unix::{
+                    fs::{MetadataExt, OpenOptionsExt},
+                    io::AsRawFd,
+                };
+                let orig_meta =
+                    std::fs::symlink_metadata(&valid_path).map_err(|e| e.to_string())?;
+                if orig_meta.file_type().is_symlink() || !orig_meta.file_type().is_file() {
+                    return Err("Target image is a symlink or non-regular file; aborted.".into());
+                }
+                let lock_file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(&valid_path)
+                    .map_err(|e| format!("Could not open image for exclusive lock: {e}"))?;
+                if unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0
                 {
+                    return Err(
+                        "Virtual disk image is currently in use by another process; stop the VM before compacting."
+                            .into(),
+                    );
+                }
+                let is_qcow2 = valid_path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("qcow2"));
+                let size_before = if is_qcow2 {
+                    orig_meta.len()
+                } else {
+                    orig_meta.blocks().saturating_mul(512)
+                };
+                if is_qcow2 {
                     let qimg =
                         crate::linux_priv::find_trusted_binary(&["qemu-img"]).ok_or_else(|| {
                             core.t(
@@ -1251,7 +1331,49 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
                             )
                             .to_owned()
                         })?;
-                    let tmp = valid_path.with_extension("qcow2.sentinel-compact");
+                    let info_out = process::run(
+                        &qimg,
+                        &[
+                            "info".into(),
+                            "--output=json".into(),
+                            valid_path.to_string_lossy().into_owned(),
+                        ],
+                        Duration::from_secs(30),
+                        &core.stop,
+                    )?;
+                    if info_out.code != 0 {
+                        return Err(format!(
+                            "qemu-img info failed (code {}): {}",
+                            info_out.code, info_out.stderr
+                        ));
+                    }
+                    let info_json: Value = serde_json::from_str(&info_out.stdout)
+                        .map_err(|e| format!("Failed to parse qemu-img info JSON: {e}"))?;
+                    if info_json["backing-filename"].as_str().is_some()
+                        || info_json["snapshots"]
+                            .as_array()
+                            .is_some_and(|s| !s.is_empty())
+                    {
+                        return Err(
+                            "Refusing to compact qcow2 image with internal snapshots or a backing file to prevent data loss."
+                                .into(),
+                        );
+                    }
+                    let parent = valid_path
+                        .parent()
+                        .ok_or("Could not determine image parent directory.")?;
+                    let tmp = parent.join(format!(
+                        ".sentinel-compact-{}.qcow2",
+                        uuid::Uuid::new_v4().simple()
+                    ));
+                    // Reserve the temp path exclusively before qemu-img writes to it.
+                    let tmp_f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&tmp)
+                        .map_err(|e| format!("Could not create temp qcow2 file: {e}"))?;
+                    drop(tmp_f);
                     let out = process::run(
                         &qimg,
                         &[
@@ -1272,12 +1394,24 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
                             out.code, out.stderr
                         ));
                     }
+                    if unsafe { libc::geteuid() } == 0 {
+                        if let Ok(tf) = std::fs::File::open(&tmp) {
+                            let _ = unsafe {
+                                libc::fchown(tf.as_raw_fd(), orig_meta.uid(), orig_meta.gid())
+                            };
+                        }
+                    }
+                    let _ = std::fs::set_permissions(&tmp, orig_meta.permissions());
                     std::fs::rename(&tmp, &valid_path).map_err(|e| {
                         let _ = std::fs::remove_file(&tmp);
                         e.to_string()
                     })?;
-                } else if let Some(falloc) = crate::linux_priv::find_trusted_binary(&["fallocate"])
-                {
+                } else {
+                    let falloc = crate::linux_priv::find_trusted_binary(&["fallocate"])
+                        .ok_or_else(|| {
+                            "fallocate utility was not found; cannot dig holes in raw disk image."
+                                .to_owned()
+                        })?;
                     let out = process::run(
                         &falloc,
                         &[
@@ -1291,8 +1425,15 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
                         return Err(format!("fallocate --dig-holes başarısız: {}", out.stderr));
                     }
                 }
-                let size_after = std::fs::metadata(&valid_path)
-                    .map(|m| m.len())
+                drop(lock_file);
+                let size_after = std::fs::symlink_metadata(&valid_path)
+                    .map(|m| {
+                        if is_qcow2 {
+                            m.len()
+                        } else {
+                            m.blocks().saturating_mul(512)
+                        }
+                    })
                     .unwrap_or(size_before);
                 let freed_bytes = size_before.saturating_sub(size_after);
                 Ok(json!({
@@ -1311,7 +1452,7 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
             }
             #[cfg(windows)]
             {
-                use std::io::Write;
+                use std::{io::Write, os::windows::fs::OpenOptionsExt, path::PathBuf};
                 let size_before =
                     std::fs::metadata(&valid_path)
                         .map(|m| m.len())
@@ -1321,36 +1462,68 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
                                 "Could not read the VHDX file size.",
                             )
                         })?;
-                let _ = process::run(
+                let wsl_out = process::run(
                     &platform::system_executable("wsl.exe"),
                     &["--shutdown".into()],
                     Duration::from_secs(30),
                     &core.stop,
-                );
+                )?;
+                if wsl_out.code != 0 {
+                    return Err(format!(
+                        "wsl --shutdown failed (code {}): {}",
+                        wsl_out.code,
+                        wsl_out.stderr.trim()
+                    ));
+                }
                 for _ in 0..15 {
                     if core.stop.load(std::sync::atomic::Ordering::SeqCst) {
                         return Err(process::CANCELLED.into());
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                let mut script =
-                    tempfile::Builder::new()
-                        .suffix(".txt")
-                        .tempfile()
-                        .map_err(|e| {
-                            if en {
-                                format!("Could not create the temporary diskpart script: {e}")
-                            } else {
-                                format!("diskpart geçici betiği oluşturulamadı: {e}")
-                            }
-                        })?;
+                let script_dir = if platform::is_admin() {
+                    let sys_root =
+                        std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+                    let d = PathBuf::from(sys_root).join("Temp");
+                    if d.is_dir() && !platform::reparse(&d) {
+                        d
+                    } else {
+                        std::env::temp_dir()
+                    }
+                } else {
+                    std::env::temp_dir()
+                };
+                let script_path = script_dir.join(format!(
+                    "ssd-sentinel-dp-{}.txt",
+                    uuid::Uuid::new_v4().simple()
+                ));
+                struct TempFileGuard(PathBuf);
+                impl Drop for TempFileGuard {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_file(&self.0);
+                    }
+                }
+                let _guard = TempFileGuard(script_path.clone());
                 let body = format!(
                     "select vdisk file=\"{}\"\r\nattach vdisk readonly\r\ncompact vdisk\r\ndetach vdisk\r\nexit\r\n",
                     valid_path.display()
                 );
-                script
+                // Keep a read-shared handle open so unprivileged processes cannot tamper with the script.
+                let mut script_file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .share_mode(1) // FILE_SHARE_READ
+                    .open(&script_path)
+                    .map_err(|e| {
+                        if en {
+                            format!("Could not create the temporary diskpart script: {e}")
+                        } else {
+                            format!("diskpart geçici betiği oluşturulamadı: {e}")
+                        }
+                    })?;
+                script_file
                     .write_all(body.as_bytes())
-                    .and_then(|()| script.flush())
+                    .and_then(|()| script_file.flush())
                     .map_err(|e| {
                         if en {
                             format!("Could not write the diskpart script: {e}")
@@ -1358,12 +1531,45 @@ pub(crate) fn execute_unlocked(core: &Core, req: &OptimizeRequest) -> Result<Val
                             format!("diskpart betiği yazılamadı: {e}")
                         }
                     })?;
-                let out = process::run(
+                let run_res = process::run(
                     &platform::system_executable("diskpart.exe"),
-                    &["/s".into(), script.path().to_string_lossy().into_owned()],
+                    &["/s".into(), script_path.to_string_lossy().into_owned()],
                     Duration::from_secs(600),
                     &core.stop,
-                )?;
+                );
+                drop(script_file);
+                let needs_detach = match &run_res {
+                    Ok(o) => o.code != 0,
+                    Err(_) => true,
+                };
+                if needs_detach {
+                    let detach_path = script_dir.join(format!(
+                        "ssd-sentinel-dp-detach-{}.txt",
+                        uuid::Uuid::new_v4().simple()
+                    ));
+                    let _dguard = TempFileGuard(detach_path.clone());
+                    let detach_body = format!(
+                        "select vdisk file=\"{}\"\r\ndetach vdisk\r\nexit\r\n",
+                        valid_path.display()
+                    );
+                    if let Ok(mut df) = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .share_mode(1)
+                        .open(&detach_path)
+                    {
+                        if df.write_all(detach_body.as_bytes()).is_ok() && df.flush().is_ok() {
+                            let no_stop = std::sync::atomic::AtomicBool::new(false);
+                            let _ = process::run(
+                                &platform::system_executable("diskpart.exe"),
+                                &["/s".into(), detach_path.to_string_lossy().into_owned()],
+                                Duration::from_secs(30),
+                                &no_stop,
+                            );
+                        }
+                    }
+                }
+                let out = run_res?;
                 if out.code != 0 {
                     let detail = if out.stderr.trim().is_empty() {
                         &out.stdout

@@ -71,6 +71,22 @@ fn malformed_smart_metadata_cannot_hide_an_incomplete_read() {
 }
 
 #[test]
+fn missing_or_duplicate_reallocation_events_do_not_imply_zero() {
+    let mut hdd = fixture(0);
+    let rows = hdd["ata_smart_attributes"]["table"].as_array_mut().unwrap();
+    let row = rows.iter().find(|r| r["id"] == 196).unwrap().clone();
+    rows.push(row);
+    assert_eq!(normalise(&hdd).health.percent, None);
+    hdd["ata_smart_attributes"]["table"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|r| r["id"] != 196);
+    for strict in [true, false] {
+        assert_eq!(health_with_mode(&hdd, strict).percent, None);
+    }
+}
+
+#[test]
 fn hdd_rejects_duplicate_required_attributes_and_uses_unsigned_low_word() {
     let mut v = fixture(0);
     let table = v["ata_smart_attributes"]["table"].as_array_mut().unwrap();

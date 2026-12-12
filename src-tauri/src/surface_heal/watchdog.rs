@@ -49,6 +49,10 @@ pub struct SmartSnapshot {
     pub reallocated_5: u64,
     pub pending_197: u64,
     pub uncorrectable_198: u64,
+    #[serde(default)]
+    pub nvme_media_errors: u64,
+    #[serde(default)]
+    pub nvme_critical_warning: u64,
 }
 
 impl SmartSnapshot {
@@ -61,12 +65,22 @@ impl SmartSnapshot {
                 .map(|v| (v & 0xffff) as u64)
                 .unwrap_or(0)
         };
+        let nvme_u64 = |id: &str| -> u64 {
+            disk.smart
+                .iter()
+                .find(|r| r.id == id)
+                .and_then(|r| r.raw.parse::<u128>().ok())
+                .map(|v| v.min(u128::from(u64::MAX)) as u64)
+                .unwrap_or(0)
+        };
         Self {
             health_percent: disk.health.percent,
             temperature_c: disk.metrics["temperature_c"].as_f64(),
             reallocated_5: attr_u64("5"),
             pending_197: attr_u64("197"),
             uncorrectable_198: attr_u64("198"),
+            nvme_media_errors: nvme_u64("media_errors"),
+            nvme_critical_warning: nvme_u64("critical_warning"),
         }
     }
 }
@@ -82,6 +96,21 @@ pub fn evaluate_watchdog(baseline: &SmartSnapshot, current: &SmartSnapshot) -> W
     let delta_reallocated = current.reallocated_5.saturating_sub(baseline.reallocated_5);
     if delta_reallocated >= CASCADE_REALLOCATED_DELTA {
         return WatchdogDecision::AbortCascade { delta_reallocated };
+    }
+    if current.nvme_critical_warning > baseline.nvme_critical_warning {
+        return WatchdogDecision::AbortCascade {
+            delta_reallocated: current
+                .nvme_critical_warning
+                .saturating_sub(baseline.nvme_critical_warning),
+        };
+    }
+    let delta_nvme_media = current
+        .nvme_media_errors
+        .saturating_sub(baseline.nvme_media_errors);
+    if delta_nvme_media >= CASCADE_REALLOCATED_DELTA {
+        return WatchdogDecision::AbortCascade {
+            delta_reallocated: delta_nvme_media,
+        };
     }
     if let Some(temp_c) = current.temperature_c {
         if temp_c >= THERMAL_THROTTLE_C {
@@ -125,17 +154,51 @@ pub(super) fn check_thermal_and_cascade(
             )
         }),
         WatchdogDecision::CoolDown { temp_c } => {
-            *thermal_pauses += 1;
-            phase_bi(
-                core,
-                &format!("Termal koruma · disk sıcaklığı {temp_c:.0} °C · soğuma bekleniyor"),
-                &format!(
-                    "Thermal protection · drive temperature {temp_c:.0} °C · waiting to cool down"
-                ),
-            );
-            for _ in 0..250 {
-                cancelled(core)?;
-                std::thread::sleep(Duration::from_millis(100));
+            for cycle in 0..3u8 {
+                *thermal_pauses += 1;
+                let shown = if cycle == 0 {
+                    temp_c
+                } else {
+                    poll_smart_snapshot(core, disk)
+                        .ok()
+                        .and_then(|s| s.temperature_c)
+                        .unwrap_or(temp_c)
+                };
+                phase_bi(
+                    core,
+                    &format!("Termal koruma · disk sıcaklığı {shown:.0} °C · soğuma bekleniyor"),
+                    &format!(
+                        "Thermal protection · drive temperature {shown:.0} °C · waiting to cool down"
+                    ),
+                );
+                for _ in 0..250 {
+                    cancelled(core)?;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                let Ok(after) = poll_smart_snapshot(core, disk) else {
+                    break;
+                };
+                match evaluate_watchdog(&base, &after) {
+                    WatchdogDecision::Continue => return Ok(()),
+                    WatchdogDecision::AbortCascade { delta_reallocated } => {
+                        return Err(if core.is_en() {
+                            format!(
+                                "Smart SMART protection triggered: the reallocated sector count grew (+{delta_reallocated}); the scan was stopped to keep your data safe."
+                            )
+                        } else {
+                            format!(
+                                "Akıllı SMART koruması tetiklendi: yeniden eşlenen sektör sayısı (+{delta_reallocated}) arttı; veri güvenliği için tarama durduruldu."
+                            )
+                        });
+                    }
+                    WatchdogDecision::CoolDown { temp_c: next_temp } => {
+                        if next_temp >= THERMAL_THROTTLE_C + 10.0 && cycle == 2 {
+                            return Err(format!(
+                                "Drive temperature remained critically high ({next_temp:.0} C) after cooldown; operation stopped for hardware safety."
+                            ));
+                        }
+                    }
+                }
             }
             Ok(())
         }
@@ -187,6 +250,22 @@ mod tests {
             evaluate_watchdog(&base, &cascade),
             WatchdogDecision::AbortCascade {
                 delta_reallocated: CASCADE_REALLOCATED_DELTA
+            }
+        );
+
+        let nvme_base = SmartSnapshot {
+            nvme_media_errors: 0,
+            nvme_critical_warning: 0,
+            ..Default::default()
+        };
+        let nvme_warn = SmartSnapshot {
+            nvme_critical_warning: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_watchdog(&nvme_base, &nvme_warn),
+            WatchdogDecision::AbortCascade {
+                delta_reallocated: 1
             }
         );
     }

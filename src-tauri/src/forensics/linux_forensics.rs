@@ -48,9 +48,9 @@ fn read_tail(path: &Path, max_bytes: usize) -> Option<String> {
     if len > max_bytes as u64 {
         let _ = f.seek(SeekFrom::Start(len - max_bytes as u64));
     }
-    let mut buf = String::new();
-    f.take(max_bytes as u64).read_to_string(&mut buf).ok()?;
-    Some(buf)
+    let mut buf = Vec::with_capacity((len as usize).min(max_bytes));
+    f.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
 fn percent_decode_file_uri(href: &str) -> Option<String> {

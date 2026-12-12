@@ -109,3 +109,21 @@ bash -n packaging/linux/*.sh packaging/linux/PKGBUILD packaging/linux/PKGBUILD-b
 2. Add or update unit/integration tests (`src-tauri/tests/`, crate unit tests, or `tests/ui.test.ts`) for behavior changes.
 3. Verify all CI checks pass locally (`npm test`, `npm run build`, `cargo fmt --check`, `cargo clippy`, `cargo test`, `smoke_tauri.mjs`).
 4. Fill out the PR checklist and explain what hardware/VHDX/snapshot scenarios you verified.
+
+### Owner-selected auto-merge
+
+After reviewing a ready PR targeting `main`, the repository owner can add the
+`auto-merge` label. Check the merge box for confirmation. GitHub can merge
+immediately if the branch is current and all four required checks have passed.
+Otherwise it waits for Windows, Linux, NTFS VHDX and supply-chain CI and an
+up-to-date branch. The bot never updates contributor branches or fixes conflicts.
+
+- To cancel a pending bot request, remove the label and verify the merge box.
+  GitHub's **Disable auto-merge** button also works.
+- If GitHub clears the request after a push, review the changes and remove and
+  reapply the label. The label alone does not indicate a pending merge.
+- Use GitHub's merge controls directly for workflow changes and files that
+  trigger Pages deployment. Bot merges can suppress push-triggered workflows.
+
+Keep the required check names in the [bot](.github/workflows/auto-merge.yml),
+[CI](.github/workflows/ci.yml) and the `main` ruleset in sync.

@@ -126,18 +126,28 @@ fn read_runs_into_vec(
             continue;
         }
         let mut run_rem = (cnt.saturating_mul(cluster_bytes) as usize).min(remaining);
-        let mut run_off = (lcn as u64).saturating_mul(cluster_bytes);
+        let Some(mut run_off) = (lcn as u64).checked_mul(cluster_bytes) else {
+            continue;
+        };
         while run_rem > 0 {
-            let want = run_rem.min(chunk_cap);
-            let aligned = want.div_ceil(4096) * 4096;
-            let Ok(got) = read_at(vh, run_off, &mut pbuf.as_mut()[..aligned]) else {
+            let aligned_off = (run_off / 4096) * 4096;
+            let skip = (run_off - aligned_off) as usize;
+            let want = run_rem.min(chunk_cap.saturating_sub(skip));
+            if want == 0 {
+                break;
+            }
+            let aligned = (want + skip).div_ceil(4096) * 4096;
+            let Ok(got) = read_at(vh, aligned_off, &mut pbuf.as_mut()[..aligned]) else {
                 return out;
             };
-            let take = got.min(want);
+            if got <= skip {
+                return out;
+            }
+            let take = (got - skip).min(want);
             if take == 0 {
                 return out;
             }
-            out.extend_from_slice(&pbuf.as_mut()[..take]);
+            out.extend_from_slice(&pbuf.as_mut()[skip..skip + take]);
             run_off += take as u64;
             run_rem -= take;
             remaining -= take;
@@ -190,7 +200,7 @@ pub fn read_raw_bytes_from_volume(
         let cluster_bytes = item["locator"]["cluster_bytes"]
             .as_u64()
             .unwrap_or(4096)
-            .max(4096);
+            .max(512);
         let runs_json = item["locator"]["runs"]
             .as_array()
             .ok_or("MFT küme haritası eksik.")?;
@@ -257,7 +267,8 @@ fn cluster_is_free(bitmap: Option<&[u8]>, lcn: i64) -> bool {
     let idx = lcn as usize;
     let byte_i = idx / 8;
     if byte_i >= bits.len() {
-        return false;
+        // If the bitmap hit our 64 MiB cap (>2 TiB volume), don't falsely treat tail clusters as allocated.
+        return bits.len() >= 64 * 1024 * 1024;
     }
     (bits[byte_i] >> (idx % 8)) & 1 == 0
 }
@@ -271,9 +282,12 @@ fn window_has_free_clusters(bitmap: Option<&[u8]>, start_lcn: i64, count: u64) -
     }
     let start_byte = (start_lcn as usize) / 8;
     if start_byte >= bits.len() {
-        return false;
+        return bits.len() >= 64 * 1024 * 1024;
     }
-    let end_byte = ((start_lcn as usize + count as usize).div_ceil(8)).min(bits.len());
+    let end_byte = ((start_lcn as usize)
+        .saturating_add(count as usize)
+        .div_ceil(8))
+    .min(bits.len());
     bits[start_byte..end_byte].iter().any(|&b| b != 0xFF)
 }
 
@@ -332,8 +346,14 @@ pub fn scan_ntfs_mft(
         return Err("Bölüm geçerli bir NTFS başlığı taşımıyor.".into());
     }
     let bps = u64::from(u16::from_le_bytes([slice[11], slice[12]])).max(512);
-    let spc = u64::from(slice[13]).max(1);
-    let cluster_bytes = bps * spc;
+    let raw_spc = slice[13];
+    let spc = if raw_spc > 128 {
+        let shift = (256u32 - u32::from(raw_spc)).min(20);
+        1u64 << shift
+    } else {
+        u64::from(raw_spc).max(1)
+    };
+    let cluster_bytes = bps.saturating_mul(spc);
     let mft_lcn = u64::from_le_bytes(slice[48..56].try_into().map_err(|_| "BPB hatası")?);
     let mft_start_byte = mft_lcn.saturating_mul(cluster_bytes);
 
@@ -1008,6 +1028,10 @@ pub fn scan_deleted_app_registry() -> Vec<(String, String)> {
                     &mut data_len,
                 )
             };
+            if rc_enum == ERROR_MORE_DATA {
+                idx += 1;
+                continue;
+            }
             if rc_enum != 0 {
                 break;
             }
@@ -1094,7 +1118,7 @@ pub fn restore_raw_from_volume(
         let cluster_bytes = item["locator"]["cluster_bytes"]
             .as_u64()
             .unwrap_or(4096)
-            .max(4096);
+            .max(512);
         let runs = item["locator"]["runs"]
             .as_array()
             .ok_or("MFT küme haritası eksik.")?;
@@ -1103,22 +1127,32 @@ pub fn restore_raw_from_volume(
                 break;
             }
             let arr = run.as_array().ok_or("Geçersiz küme kaydı.")?;
-            let lcn = arr[0].as_i64().unwrap_or(-1);
-            let cnt = arr[1].as_u64().unwrap_or(0);
+            let lcn = arr.first().and_then(Value::as_i64).unwrap_or(-1);
+            let cnt = arr.get(1).and_then(Value::as_u64).unwrap_or(0);
             if lcn < 0 || cnt == 0 {
                 continue;
             }
             let mut run_rem = cnt.saturating_mul(cluster_bytes).min(remaining);
-            let mut run_off = (lcn as u64) * cluster_bytes;
+            let Some(mut run_off) = (lcn as u64).checked_mul(cluster_bytes) else {
+                continue;
+            };
             while run_rem > 0 {
-                let want = (run_rem as usize).min(chunk_cap);
-                let aligned_len = want.div_ceil(4096) * 4096;
-                let got = read_at(vh.0, run_off, &mut buf.as_mut()[..aligned_len])?;
-                let take = got.min(want);
+                let aligned_off = (run_off / 4096) * 4096;
+                let skip = (run_off - aligned_off) as usize;
+                let want = (run_rem as usize).min(chunk_cap.saturating_sub(skip));
+                if want == 0 {
+                    break;
+                }
+                let aligned_len = (want + skip).div_ceil(4096) * 4096;
+                let got = read_at(vh.0, aligned_off, &mut buf.as_mut()[..aligned_len])?;
+                if got <= skip {
+                    break;
+                }
+                let take = (got - skip).min(want);
                 if take == 0 {
                     break;
                 }
-                let slice = &buf.as_mut()[..take];
+                let slice = &buf.as_mut()[skip..skip + take];
                 wf.write_all(slice).map_err(|e| e.to_string())?;
                 hasher.update(slice);
                 written += slice.len() as u64;

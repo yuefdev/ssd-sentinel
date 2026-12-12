@@ -1,0 +1,96 @@
+name: SSD Sentinel merge bot
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [labeled, unlabeled]
+
+# This privileged workflow only reads GitHub metadata. Never check out or run PR code.
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: merge-bot-${{ github.event.pull_request.number }}-${{ github.event.label.id }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: >-
+      github.repository == 'yuefdev/ssd-sentinel' &&
+      github.event.label.name == 'auto-merge' &&
+      (github.event.action == 'unlabeled' ||
+       github.event.sender.id == github.event.repository.owner.id)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Reconcile the owner's request with GitHub auto-merge
+        shell: python
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          import json
+          import os
+          import subprocess
+
+          def gh(*args):
+              return subprocess.check_output(["gh", *args], text=True)
+
+          def skip(reason):
+              print(reason)
+              raise SystemExit(0)
+
+          with open(os.environ["GITHUB_EVENT_PATH"]) as f:
+              event = json.load(f)
+          repo = os.environ["GITHUB_REPOSITORY"]
+          number = str(event["number"])
+          endpoint = f"repos/{repo}/pulls/{number}"
+          pr = json.loads(gh("api", endpoint))
+          labeled = any(label["name"] == "auto-merge" for label in pr["labels"])
+          pending = pr["auto_merge"]
+          merge = ["pr", "merge", number, "--repo", repo]
+
+          if pr["state"] != "open" or pr["base"]["ref"] != "main":
+              skip("PR is closed or no longer targets main.")
+          if event["action"] == "unlabeled":
+              if not labeled and pending and pending["enabled_by"]["login"] == "github-actions[bot]":
+                  print(gh(*merge, "--disable-auto"))
+              skip("Label removal processed.")
+          if os.environ["GITHUB_RUN_ATTEMPT"] != "1" or not labeled or pending or pr["draft"]:
+              skip("Need a fresh label on a ready PR without a pending merge.")
+          sha = event["pull_request"]["head"]["sha"]
+          if pr["head"]["sha"] != sha:
+              skip("Head changed. Review the new commit and reapply the label.")
+
+          # Fail closed if the main ruleset is removed or weakened.
+          required = {
+              "Windows Rust + Tauri + Frontend + UI Smoke CI",
+              "Real NTFS VHDX Junction & Rollback Integration",
+              "Supply-Chain Security Audit (Cargo & npm)",
+              "Linux Native Rust GUI + CLI + i18n + Packaging CI",
+          }
+          rules = json.loads(gh("api", f"repos/{repo}/rules/branches/main"))
+          enforced = set()
+          for rule in rules:
+              if rule["type"] != "required_status_checks":
+                  continue
+              params = rule["parameters"]
+              if params["strict_required_status_checks_policy"]:
+                  enforced.update(check["context"] for check in params["required_status_checks"]
+                                  if check.get("integration_id") == 15368)
+          if not required <= enforced:
+              raise SystemExit("Missing strict GitHub Actions checks on main.")
+
+          # A GITHUB_TOKEN merge may suppress the push that deploys Pages.
+          pages = ("site/", "docs/screenshots/", "src-tauri/icons/")
+          assets = {"tools/build_site.mjs", "assets/sentinel.svg"}
+          batches = json.loads(gh("api", "--paginate", "--slurp", endpoint + "/files?per_page=100"))
+          files = [file for batch in batches for file in batch]
+          if not files or len(files) != pr["changed_files"]:
+              raise SystemExit("Cannot verify the complete PR file list.")
+          for file in files:
+              for path in (file["filename"], file.get("previous_filename", "")):
+                  if path.startswith((".github/workflows/", *pages)) or path in assets:
+                      skip("Use the GitHub merge button for workflow or Pages changes.")
+
+          print(gh(*merge, "--merge", "--auto", "--match-head-commit", sha))

@@ -177,6 +177,11 @@ fn drain_in_flight(ring: &mut IoUring, slots: &mut [UringSlot], in_flight_count:
     }
 }
 
+enum UringError {
+    Unsupported,
+    Fatal(String),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_worker_uring(
     worker_id: usize,
@@ -190,9 +195,9 @@ fn run_worker_uring(
     deadline: Instant,
     zero_data: bool,
     cancel: &AtomicBool,
-) -> Result<WorkerStats, String> {
+) -> Result<WorkerStats, UringError> {
     let ring_depth = (queue.next_power_of_two()).clamp(8, 256) as u32;
-    let mut ring = IoUring::new(ring_depth).map_err(|e| format!("io_uring başlatılamadı: {e}"))?;
+    let mut ring = IoUring::new(ring_depth).map_err(|_| UringError::Unsupported)?;
 
     let b64 = block_bytes as u64;
     let max_slots = (file_size / b64).max(1);
@@ -202,11 +207,10 @@ fn run_worker_uring(
     let mut slots = Vec::with_capacity(queue);
     for i in 0..queue {
         slots.push(UringSlot {
-            buf: Some(AlignedBuf::new(
-                block_bytes,
-                !zero_data,
-                (worker_id * 1024 + i) as u64 + 1,
-            )?),
+            buf: Some(
+                AlignedBuf::new(block_bytes, !zero_data, (worker_id * 1024 + i) as u64 + 1)
+                    .map_err(UringError::Fatal)?,
+            ),
             in_flight: false,
             is_write: false,
             started: Instant::now(),
@@ -220,7 +224,7 @@ fn run_worker_uring(
     loop {
         if cancel.load(Ordering::Relaxed) {
             drain_in_flight(&mut ring, &mut slots, &mut in_flight_count);
-            return Err(process::CANCELLED.into());
+            return Err(UringError::Fatal(process::CANCELLED.into()));
         }
 
         let timed_out = Instant::now() >= deadline;
@@ -272,7 +276,18 @@ fn run_worker_uring(
                 continue;
             }
             drain_in_flight(&mut ring, &mut slots, &mut in_flight_count);
-            return Err(format!("io_uring submit_and_wait hatası: {e}"));
+            if stats.reads == 0
+                && stats.writes == 0
+                && matches!(
+                    e.raw_os_error(),
+                    Some(libc::ENOSYS | libc::EPERM | libc::EACCES | libc::EINVAL)
+                )
+            {
+                return Err(UringError::Unsupported);
+            }
+            return Err(UringError::Fatal(format!(
+                "io_uring submit_and_wait hatası: {e}"
+            )));
         }
 
         let mut io_err: Option<i32> = None;
@@ -310,10 +325,19 @@ fn run_worker_uring(
         }
         if let Some(os_err) = io_err {
             drain_in_flight(&mut ring, &mut slots, &mut in_flight_count);
-            return Err(format!(
+            if stats.reads == 0
+                && stats.writes == 0
+                && matches!(
+                    os_err,
+                    libc::ENOSYS | libc::EPERM | libc::EACCES | libc::EINVAL
+                )
+            {
+                return Err(UringError::Unsupported);
+            }
+            return Err(UringError::Fatal(format!(
                 "io_uring I/O hatası: {}",
                 std::io::Error::from_raw_os_error(os_err)
-            ));
+            )));
         }
     }
 
@@ -361,20 +385,20 @@ fn run_worker_posix(
         let t0 = Instant::now();
         let rc = if is_write {
             unsafe {
-                libc::pwrite(
+                libc::pwrite64(
                     fd,
                     buf.as_ptr().cast::<libc::c_void>(),
                     block_bytes,
-                    offset as libc::off_t,
+                    offset as libc::off64_t,
                 )
             }
         } else {
             unsafe {
-                libc::pread(
+                libc::pread64(
                     fd,
                     buf.as_mut_ptr().cast::<libc::c_void>(),
                     block_bytes,
-                    offset as libc::off_t,
+                    offset as libc::off64_t,
                 )
             }
         };
@@ -446,8 +470,8 @@ fn run_worker(
             cancel,
         ) {
             Ok(stats) => return Ok(stats),
-            Err(e) if e == process::CANCELLED => return Err(e),
-            Err(_) => {
+            Err(UringError::Fatal(e)) => return Err(e),
+            Err(UringError::Unsupported) => {
                 // Fall back to POSIX pread/pwrite when seccomp/kernel restricts io_uring ops
             }
         }

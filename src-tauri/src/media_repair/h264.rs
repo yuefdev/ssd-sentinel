@@ -184,7 +184,9 @@ pub(super) fn parse_h264_sps(nal: &[u8]) -> SpsInfo {
                         for _ in 0..list_sz {
                             if next_scale != 0 {
                                 let delta = br.read_se()?;
-                                next_scale = (last_scale + delta + 256) % 256;
+                                next_scale = (i64::from(last_scale) + i64::from(delta))
+                                    .rem_euclid(256)
+                                    as i32;
                             }
                             last_scale = if next_scale == 0 {
                                 last_scale

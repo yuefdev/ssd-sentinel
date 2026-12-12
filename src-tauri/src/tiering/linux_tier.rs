@@ -24,7 +24,9 @@ fn collect_safe_linux_files(
         if out.len() >= limit || visited > 40_000 {
             break;
         }
-        if is_existing_reparse(&dir) || is_forbidden_path(&dir) {
+        if is_existing_reparse(&dir)
+            || (is_forbidden_path(&dir) && !firewall::is_traversal_only_container(&dir))
+        {
             continue;
         }
         let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -39,14 +41,17 @@ fn collect_safe_linux_files(
             if is_existing_reparse(&p) {
                 continue;
             }
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                continue;
+            };
             if let Ok(rel) = p.strip_prefix(root) {
-                if has_forbidden_components(rel, None) {
+                let blocked = has_forbidden_components(rel, Some(meta.is_dir()))
+                    || (root == Path::new("/")
+                        && has_forbidden_components(&p, Some(meta.is_dir())));
+                if blocked && !(meta.is_dir() && firewall::is_traversal_only_container(&p)) {
                     continue;
                 }
             }
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
             if let Some(r_dev) = root_dev {
                 if meta.dev() != r_dev {
                     continue;
@@ -71,17 +76,37 @@ fn collect_safe_linux_files(
     Ok(out)
 }
 
-fn rewrite_file_contiguously(path: &Path, meta: &std::fs::Metadata) -> Result<u64, String> {
+fn rewrite_file_contiguously(path: &Path, _meta: &std::fs::Metadata) -> Result<u64, String> {
+    use std::os::unix::{fs::OpenOptionsExt, io::AsRawFd};
+    if firewall::has_reparse_ancestor(path) {
+        return Err("Refusing to rewrite path with symlink ancestor.".into());
+    }
+    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+        return Err("Refusing to rewrite non-regular file.".into());
+    }
+    if meta.nlink() != 1 {
+        return Err("Refusing to rewrite hardlinked file.".into());
+    }
+    let orig_dev = meta.dev();
+    let orig_ino = meta.ino();
+    let orig_len = meta.len();
+    let orig_mtime = meta.modified().ok();
     let parent = path.parent().ok_or("Üst klasör bulunamadı.")?;
     let tmp = parent.join(format!(
         ".sentinel-extent-{}",
         uuid::Uuid::new_v4().simple()
     ));
     let res = (|| -> Result<u64, String> {
-        let mut src = File::open(path).map_err(|e| e.to_string())?;
+        let mut src = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|e| e.to_string())?;
         let mut dst = OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(&tmp)
             .map_err(|e| e.to_string())?;
         let mut buf = vec![0u8; 512 * 1024];
@@ -95,7 +120,24 @@ fn rewrite_file_contiguously(path: &Path, meta: &std::fs::Metadata) -> Result<u6
             written += n as u64;
         }
         dst.sync_all().map_err(|e| e.to_string())?;
+        if let Some(t) = orig_mtime {
+            let _ = dst.set_modified(t);
+        }
+        if unsafe { libc::geteuid() } == 0 {
+            let _ = unsafe { libc::fchown(dst.as_raw_fd(), meta.uid(), meta.gid()) };
+        }
         let _ = std::fs::set_permissions(&tmp, meta.permissions());
+        drop(dst);
+        drop(src);
+        let after = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if after.file_type().is_symlink()
+            || after.dev() != orig_dev
+            || after.ino() != orig_ino
+            || after.len() != orig_len
+            || after.modified().ok() != orig_mtime
+        {
+            return Err("File modified concurrently during extent rewrite; aborted.".into());
+        }
         std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
         Ok(written)
     })();
@@ -210,7 +252,7 @@ pub fn run_ssd_extent_optimize(
 
 pub fn run_hdd_outer_optimize(
     core: &Core,
-    request: &JobRequest,
+    _request: &JobRequest,
     disk: &Disk,
     root: &Path,
 ) -> Result<(), String> {
@@ -281,19 +323,7 @@ pub fn run_hdd_outer_optimize(
         }
     }
 
-    let fs = disk
-        .volumes
-        .iter()
-        .find(|v| v["letter"] == request.letter)
-        .and_then(|v| v["filesystem"].as_str())
-        .unwrap_or("")
-        .to_owned();
-    if !fs.is_empty() {
-        let _ = crate::linux_priv::call(crate::linux_priv::HelperOp::FsDefrag {
-            path: request.letter.clone(),
-            fstype: fs,
-        });
-    }
+    let _ = disk;
 
     phase_bi(
         core,
