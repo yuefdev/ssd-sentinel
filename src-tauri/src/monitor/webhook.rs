@@ -79,9 +79,17 @@ pub fn validate_webhook_url(raw: &str) -> Result<ParsedWebhookUrl, String> {
         return Err("Webhook URL must not contain whitespace or control characters".into());
     }
 
-    let (is_https, rest) = if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case("https://") {
+    let (is_https, rest) = if raw
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
+    {
         (true, &raw[8..])
-    } else if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("http://") {
+    } else if raw
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
+    {
         (false, &raw[7..])
     } else {
         return Err("Webhook URL must start with http:// or https://".into());
@@ -554,6 +562,9 @@ mod tests {
     fn validate_webhook_url_handles_schemes_ipv6_ports_and_rejects_bad_inputs() {
         assert!(validate_webhook_url("").is_err());
         assert!(validate_webhook_url("ftp://example.com").is_err());
+        assert!(validate_webhook_url("çalış://example.com").is_err());
+        assert!(validate_webhook_url("şşşş://example.com").is_err());
+        assert!(validate_webhook_url("🔥https://example.com").is_err());
         assert!(validate_webhook_url("https://user:pass@example.com/hook").is_err());
         assert!(validate_webhook_url("https://[::1]:0/hook").is_err());
         assert!(validate_webhook_url("https://example.com/hook with space").is_err());
