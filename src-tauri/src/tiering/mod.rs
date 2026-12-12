@@ -21,7 +21,7 @@ use std::time::Duration;
 use std::time::SystemTime;
 #[cfg(target_os = "linux")]
 use std::{
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     io::{Read, Write},
 };
 
@@ -35,9 +35,9 @@ use analyzer::days_since_touched;
 pub use analyzer::{analyze_volume, analyze_volume_replay, analyze_volume_root};
 #[cfg(test)]
 pub(crate) use firewall::is_forbidden_in_test_sandbox;
-pub use firewall::is_forbidden_path;
 #[cfg(any(windows, target_os = "linux", test))]
 use firewall::{has_forbidden_components, is_existing_reparse};
+pub use firewall::{has_reparse_ancestor, is_forbidden_path};
 pub use relocate::{
     relocate_item, relocate_item_into_dir, relocate_item_into_dir_with_cancel,
     relocate_item_with_progress, rollback_move, rollback_move_with_progress,

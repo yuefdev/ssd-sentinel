@@ -142,6 +142,49 @@ pub(super) fn has_forbidden_components(path: &Path, is_dir_hint: Option<bool>) -
     false
 }
 
+/// Returns `true` if `path` or any existing ancestor directory (excluding volume roots)
+/// is a symlink or NTFS reparse point / junction.
+pub fn has_reparse_ancestor(path: &Path) -> bool {
+    for anc in path.ancestors() {
+        if anc.as_os_str().is_empty() || anc.parent().is_none() {
+            break;
+        }
+        if is_existing_reparse(anc) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` for top-level user-container directories (`C:\Users`, `C:\Users\<name>`,
+/// `/home`, `/home/<name>`) that must never be moved or deleted themselves, but may be
+/// traversed to inspect user files inside them.
+pub(super) fn is_traversal_only_container(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let no_verbatim = trimmed.strip_prefix("\\\\?\\").unwrap_or(trimmed);
+    let body = if no_verbatim.len() >= 2
+        && no_verbatim.as_bytes()[0].is_ascii_alphabetic()
+        && no_verbatim.as_bytes()[1] == b':'
+    {
+        &no_verbatim[2..]
+    } else {
+        no_verbatim
+    };
+    let normals: Vec<String> = body
+        .split(['/', '\\'])
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .map(|seg| seg.to_ascii_lowercase())
+        .collect();
+    if normals.is_empty() || normals.len() > 2 {
+        return false;
+    }
+    matches!(normals[0].as_str(), "users" | "home")
+}
+
 /// Strictly rejects forbidden Windows system/OS/dangerous paths, traversal (`..`),
 /// bare drive roots, and existing reparse points / symlinks.
 pub fn is_forbidden_path(path: &Path) -> bool {
@@ -241,5 +284,30 @@ mod tests {
             strip_verbatim(Path::new("/tmp/test.bin")),
             PathBuf::from("/tmp/test.bin")
         );
+    }
+
+    #[test]
+    fn traversal_only_container_allows_user_roots_but_blocks_system() {
+        assert!(is_traversal_only_container(Path::new("C:\\Users")));
+        assert!(is_traversal_only_container(Path::new("C:\\Users\\alice")));
+        assert!(is_traversal_only_container(Path::new("/home")));
+        assert!(is_traversal_only_container(Path::new("/home/alice")));
+        assert!(!is_traversal_only_container(Path::new("C:\\Windows")));
+        assert!(!is_traversal_only_container(Path::new("/etc")));
+        assert!(!is_traversal_only_container(Path::new(
+            "/home/alice/Videos"
+        )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn has_reparse_ancestor_detects_symlink_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let link = dir.path().join("link");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(has_reparse_ancestor(&link.join("child.bin")));
+        assert!(!has_reparse_ancestor(&real.join("child.bin")));
     }
 }
