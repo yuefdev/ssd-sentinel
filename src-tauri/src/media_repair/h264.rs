@@ -380,7 +380,7 @@ pub(super) fn scan_mdat_h264_avcc(
 
 fn find_annex_b_start_code(data: &[u8], from: usize) -> Option<(usize, usize)> {
     let mut i = from;
-    while i + 3 < data.len() {
+    while i + 2 < data.len() {
         if data[i] == 0x00 && data[i + 1] == 0x00 {
             if data[i + 2] == 0x01 {
                 return Some((i, 3));
@@ -454,4 +454,26 @@ pub(super) fn scan_mdat_h264_annex_b(mdat: &[u8]) -> Option<RecoveredH264Stream>
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_annex_b_start_code_detects_trailing_three_byte_and_four_byte_markers() {
+        assert_eq!(
+            find_annex_b_start_code(&[0xAA, 0x00, 0x00, 0x01], 0),
+            Some((1, 3))
+        );
+        assert_eq!(
+            find_annex_b_start_code(&[0xAA, 0x00, 0x00, 0x00, 0x01], 0),
+            Some((1, 4))
+        );
+        assert_eq!(
+            find_annex_b_start_code(&[0x00, 0x00, 0x01], 0),
+            Some((0, 3))
+        );
+        assert_eq!(find_annex_b_start_code(&[0x00, 0x00], 0), None);
+    }
 }
