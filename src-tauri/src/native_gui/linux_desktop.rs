@@ -239,16 +239,14 @@ pub fn open_url_or_path(target: &str) -> Result<(), String> {
 }
 
 fn is_allowed_update_url(url: &str) -> bool {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty()
-        || authority.contains('@')
-        || authority
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-    {
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
         return false;
     }
     let host = match authority.rsplit_once(':') {
@@ -511,6 +509,9 @@ mod tests {
         ));
         assert!(!is_allowed_update_url("https://github.com:0/payload"));
         assert!(!is_allowed_update_url("https://github.com:abc/payload"));
+        assert!(!is_allowed_update_url("https://github.com/a\r\nb"));
+        assert!(!is_allowed_update_url("https://github.com/foo bar"));
+        assert!(!is_allowed_update_url("https://github.com\\evil.com/x"));
     }
 
     #[test]
