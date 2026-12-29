@@ -643,6 +643,7 @@ test("navigation and header render props cleanly without DOM globals", () => {
     isDark: true,
   });
   assert.ok(navDark.includes('<span class="nav-count">1</span>'));
+  assert.ok(navDark.includes('aria-label="History 1"'));
   assert.ok(navDark.includes("Light theme"));
   assert.ok(navDark.includes('data-disk="nvme-1"'));
 
@@ -656,6 +657,7 @@ test("navigation and header render props cleanly without DOM globals", () => {
   });
   assert.ok(navLight.includes("Dark theme"));
   assert.ok(!navLight.includes("nav-count"));
+  assert.ok(navLight.includes('aria-label="History"'));
 
   const xssDisk = sampleDisk();
   xssDisk.id = 'd"><script>x</script>';

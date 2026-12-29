@@ -324,7 +324,10 @@ function render() {
   const id = focus?.id,
     start = focus?.selectionStart,
     end = focus?.selectionEnd;
-  const scroll = document.querySelector("#main")?.scrollTop ?? 0;
+  const scrollPositions = ["#main", ".sidebar", ".disk-list"].map((selector) => ({
+    selector,
+    top: root.querySelector(selector)?.scrollTop ?? 0,
+  }));
   const openKeys = new Set<string>();
   const openUnkeyed: boolean[] = [];
   document.querySelectorAll<HTMLDetailsElement>("details").forEach((el) => {
@@ -453,7 +456,9 @@ function render() {
   root.innerHTML = `${navigation({ state, page, selected, events, brandLogoUrl: brandLogo, isDark: document.documentElement.dataset.theme === "dark" })}<div class="workspace">${header({ state, disk: d, page, pending })}<main id="main" tabindex="-1">${connectionError ? `<div class="error-banner">${icon("alert")}${e(translateBackendError(connectionError, lang))}</div>` : ""}${state?.error ? `<div class="error-banner">${icon("alert")}${e(translateBackendError(state.error, lang))}</div>` : ""}${partialBanner}${updateBanner}${state?.source === "replay" ? `<div class="replay-banner">${icon("history")}${L("Kaydedilmiş SMART ölçümleri görüntüleniyor. Canlı disk işlemleri devre dışı.", "Snapshot replay active. Live disk operations are disabled.", lang)}</div>` : ""}${content}<footer class="page-footer"><span>${icon("shield")}SSD Sentinel <b>v${e(state?.version ?? "1.14.0")}</b></span><span>${L("Yerel ölçüm. Açık veri. Bilinçli karar.", "Local telemetry. Transparent data. Informed action.", lang)}</span><span class="rust-badge">Rust <i>+</i> Tauri</span></footer></main>${state?.job && active(state.job) ? `<div class="active-job-bar"><span class="live-dot"></span><div><strong>${e(state.job.model)} · ${e(fmtVolume(state.job.letter))}</strong><small>${e(translateJobPhase(state.job.phase, lang))}</small></div><progress max="100" value="${activePct}"></progress><b>${activePct}%</b>${button("cancel-job", L("Durdur", "Stop", lang), "stop", "compact danger", state.job.status === "cancelling")}</div>` : ""}</div>`;
   const recoveryPageCheckbox = root.querySelector<HTMLInputElement>("#rec-select-page[data-partial]");
   if (recoveryPageCheckbox) recoveryPageCheckbox.indeterminate = true;
-  document.querySelector("#main")!.scrollTop = scroll;
+  for (const { selector, top } of scrollPositions) {
+    if (top) root.querySelector(selector)!.scrollTop = top;
+  }
   if (id) {
     const input = document.getElementById(id) as HTMLInputElement | null;
     input?.focus({ preventScroll: true });

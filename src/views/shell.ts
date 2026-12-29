@@ -48,7 +48,9 @@ function navItem(
   currentPage: Page,
   alerts: number,
 ): string {
-  return `<button type="button" class="nav-item ${currentPage === key ? "selected" : ""}" data-page="${key}" ${currentPage === key ? 'aria-current="page"' : ""}>${icon(ico)}<span>${title}</span>${key === "history" && alerts ? `<span class="nav-count">${alerts}</span>` : ""}</button>`;
+  const count = key === "history" ? alerts : 0;
+  const label = count ? `${title} ${count}` : title;
+  return `<button type="button" id="nav-${key}" aria-label="${e(label)}" class="nav-item ${currentPage === key ? "selected" : ""}" data-page="${key}" ${currentPage === key ? 'aria-current="page"' : ""}>${icon(ico)}<span>${e(title)}</span>${count ? `<span class="nav-count">${count}</span>` : ""}</button>`;
 }
 
 export function navigation(props: NavigationProps): string {
@@ -72,7 +74,7 @@ export function navigation(props: NavigationProps): string {
       const status = statusText(d.health.status);
       const health = d.health.percent === null ? status : `${status}, ${percent}`;
       const label = `${d.model}, ${type}, ${capacity}, ${L("Sağlık", "Health")}: ${health}, ${temperature}`;
-      return `<button type="button" data-disk="${e(d.id)}" class="disk-tile ${selected === d.id ? "selected" : ""}" aria-pressed="${selected === d.id}" aria-label="${e(label)}"><span class="disk-symbol">${icon("disk")}</span><span class="disk-tile-main"><strong>${e(d.model)}</strong><small>${e(type)} <span>·</span> ${capacity}</small><span class="disk-tile-bottom"><i class="dot ${e(d.health.status)}"></i>${percent}<em>${temperature}</em></span></span></button>`;
+      return `<button type="button" id="nav-disk-${e(d.id)}" data-disk="${e(d.id)}" class="disk-tile ${selected === d.id ? "selected" : ""}" aria-pressed="${selected === d.id}" aria-label="${e(label)}"><span class="disk-symbol">${icon("disk")}</span><span class="disk-tile-main"><strong>${e(d.model)}</strong><small>${e(type)} <span>·</span> ${capacity}</small><span class="disk-tile-bottom"><i class="dot ${e(d.health.status)}"></i>${percent}<em>${temperature}</em></span></span></button>`;
     }).join("") : `<div class="sidebar-empty">${L("Disk bilgileri bekleniyor", "Waiting for drive telemetry")}</div>`}</div>
     <div class="sidebar-bottom"><div class="local-badge">${icon("shield")}<div><strong>${L("Yerel ve size özel", "Local & private")}</strong><small>${L("Verileriniz bu cihazda kalır", "All data stays on this device")}</small></div></div><div class="sidebar-controls"><button type="button" class="theme-button" data-action="theme">${icon(isDark ? "sun" : "moon")}<span>${isDark ? L("Açık tema", "Light theme") : L("Koyu tema", "Dark theme")}</span>${icon("settings")}</button><div class="lang-toggle" role="group" aria-label="${L("Dil seçimi", "Language")}"><button type="button" data-lang="tr" class="${lang === "tr" ? "selected" : ""}" aria-pressed="${lang === "tr"}">TR</button><button type="button" data-lang="en" class="${lang === "en" ? "selected" : ""}" aria-pressed="${lang === "en"}">EN</button></div></div></div>
   </aside>`;

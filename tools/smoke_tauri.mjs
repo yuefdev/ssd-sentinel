@@ -514,7 +514,16 @@ try {
   checks.push(
     "Rust-exported recording renders three disks and explicit replay status",
   );
-  await page.locator(".disk-tile").nth(1).click();
+  await page.setViewportSize({ width: 390, height: 426 });
+  const secondDisk = page.locator(".disk-tile").nth(1);
+  await secondDisk.press("Space");
+  await expect(secondDisk).toHaveAttribute("aria-pressed", "true");
+  await expect(secondDisk).toBeFocused();
+  await expect(secondDisk).toBeInViewport();
+  await expect(page.locator('.nav-item[data-page="smart"]')).toHaveAccessibleName(
+    "SMART Verileri",
+  );
+  await page.setViewportSize({ width: 1400, height: 1000 });
   await expect(page.locator(".health-ring strong")).toContainText("73");
   await expect(page.locator(".forecast-card")).toBeVisible();
   await expect(page.locator(".forecast-placeholder")).toBeVisible();
@@ -543,7 +552,10 @@ try {
   );
   checks.push("NVMe captured health is 73%, no fabricated history points");
   await expect(page.locator(".line-chart circle")).toHaveCount(1);
-  await page.locator('[data-page="smart"]').first().click();
+  const smartNav = page.locator('.nav-item[data-page="smart"]');
+  await smartNav.press("Enter");
+  await expect(smartNav).toHaveAttribute("aria-current", "page");
+  await expect(smartNav).toBeFocused();
   await expect(page.locator(".smart-table tbody tr")).not.toHaveCount(0);
   await expect(page.locator('[data-action="advanced"]')).toHaveCount(0);
   await expect(page.locator(".smart-table th")).toHaveCount(3);
@@ -2291,6 +2303,7 @@ try {
 
   // Verify 0 horizontal overflow in EN at 390px mobile viewport
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(smartNav).toHaveAccessibleName("SMART Data");
   for (const enPage of ["overview", "optimize"]) {
     await page.locator(`[data-page="${enPage}"]`).first().click();
     const enOverflow = await page.evaluate(
